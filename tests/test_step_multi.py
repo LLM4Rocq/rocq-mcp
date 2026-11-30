@@ -6,8 +6,8 @@ most tests use mocks.
 
 Tests are grouped into:
 - TestStepMultiForbidden: tactic with forbidden command rejected (calls _check_forbidden_commands)
-- TestStepMultiReal: tests that call the real run_step_multi with mocked pet
-- TestStepMultiIntegration: integration tests (require pet)
+- TestStepMultiReal: tests that call the real run_step_multi with mocked pyrocq
+- TestStepMultiIntegration: integration tests (require pyrocq)
 - TestStepMultiTimeoutBudget: per-tactic timeout budget is divided correctly
 """
 
@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import PET_AVAILABLE, add_mock_state, make_lifespan_state
+from tests.conftest import PYROCQ_AVAILABLE, add_mock_state, make_lifespan_state
 
 # ---------------------------------------------------------------------------
 # Helpers to build mock states and goals
@@ -133,7 +133,7 @@ class TestStepMultiForbidden:
 
 
 class TestStepMultiReal:
-    """Tests that call the actual run_step_multi function (with mocked pet)."""
+    """Tests that call the actual run_step_multi function (with mocked pyrocq)."""
 
     @pytest.fixture(autouse=True)
     def _reset_state_and_semaphore(self):
@@ -141,10 +141,10 @@ class TestStepMultiReal:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None  # reset so each asyncio.run() gets a fresh one
+        srv._pyrocq_semaphore = None  # reset so each asyncio.run() gets a fresh one
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
     def _mock_pyrocq(self):
@@ -184,7 +184,7 @@ class TestStepMultiReal:
         assert result["success"] is False
         assert "Forbidden" in result["error"] or "Load" in result["error"]
 
-    def test_valid_tactics_with_mocked_pet(self):
+    def test_valid_tactics_with_mocked_pyrocq(self):
         """run_step_multi with valid tactics returns structured results."""
         from rocq_mcp.interactive import _state_add, _state_table, run_step_multi
 
@@ -200,11 +200,11 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a mock pet that returns structured goals
-        mock_pet = MagicMock()
+        # Build a mock pyrocq that returns structured goals
+        mock_pyrocq = MagicMock()
         new_state = _make_mock_state(proof_finished=True)
-        mock_pet.run = MagicMock(return_value=new_state)
-        mock_pet.complete_goals = MagicMock(
+        mock_pyrocq.run = MagicMock(return_value=new_state)
+        mock_pyrocq.complete_goals = MagicMock(
             return_value=_make_complete_goals(
                 goals=[
                     _make_structured_goal(
@@ -218,7 +218,7 @@ class TestStepMultiReal:
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto", "lia", "ring"],
@@ -270,16 +270,18 @@ class TestStepMultiReal:
             step=1,
         )
 
-        # Build a mock pet
-        mock_pet = MagicMock()
+        # Build a mock pyrocq
+        mock_pyrocq = MagicMock()
         new_state = _make_mock_state(proof_finished=True)
-        mock_pet.run = MagicMock(return_value=new_state)
-        mock_pet.complete_goals = MagicMock(return_value=_make_complete_goals(goals=[]))
+        mock_pyrocq.run = MagicMock(return_value=new_state)
+        mock_pyrocq.complete_goals = MagicMock(
+            return_value=_make_complete_goals(goals=[])
+        )
 
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["reflexivity"],
@@ -291,9 +293,9 @@ class TestStepMultiReal:
         assert result["success"] is True
         assert result["from_state_id"] == id_a
 
-        # Verify pet.run was called with state_a (not state_b which is current)
-        mock_pet.run.assert_called()
-        call_args = mock_pet.run.call_args
+        # Verify pyrocq.run was called with state_a (not state_b which is current)
+        mock_pyrocq.run.assert_called()
+        call_args = mock_pyrocq.run.call_args
         assert call_args[0][0] is state_a
 
     def test_unknown_state_error(self):
@@ -302,8 +304,8 @@ class TestStepMultiReal:
 
         lifespan_state = make_lifespan_state()
 
-        mock_pet = MagicMock()
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        mock_pyrocq = MagicMock()
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto"],
@@ -315,8 +317,8 @@ class TestStepMultiReal:
         assert result["success"] is False
         assert "does not exist" in result["error"].lower()
 
-    def test_broken_pipe_returns_pet_restarted(self):
-        """run_step_multi returns pet_restarted=True on BrokenPipeError."""
+    def test_broken_pipe_returns_pyrocq_restarted(self):
+        """run_step_multi returns pyrocq_restarted=True on BrokenPipeError."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -332,14 +334,14 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a mock pet that raises BrokenPipeError on run()
-        mock_pet = MagicMock()
-        mock_pet.run = MagicMock(side_effect=BrokenPipeError("pet died"))
+        # Build a mock pyrocq that raises BrokenPipeError on run()
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.run = MagicMock(side_effect=BrokenPipeError("pyrocq died"))
 
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto."],
@@ -349,11 +351,11 @@ class TestStepMultiReal:
             )
 
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
-        assert "died" in result["error"].lower() or "pet" in result["error"].lower()
+        assert result.get("pyrocq_restarted") is True
+        assert "died" in result["error"].lower() or "pyrocq" in result["error"].lower()
 
-    def test_connection_error_returns_pet_restarted(self):
-        """run_step_multi returns pet_restarted=True on ConnectionError."""
+    def test_connection_error_returns_pyrocq_restarted(self):
+        """run_step_multi returns pyrocq_restarted=True on ConnectionError."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -369,14 +371,14 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a mock pet that raises ConnectionError on run()
-        mock_pet = MagicMock()
-        mock_pet.run = MagicMock(side_effect=ConnectionError("connection lost"))
+        # Build a mock pyrocq that raises ConnectionError on run()
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.run = MagicMock(side_effect=ConnectionError("connection lost"))
 
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto."],
@@ -386,14 +388,14 @@ class TestStepMultiReal:
             )
 
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
 
-    def test_petanque_error_with_dead_pet_returns_pet_restarted(self):
-        """run_step_multi returns pet_restarted=True when RocqError + dead pet.
+    def test_petanque_error_with_dead_pyrocq_returns_pyrocq_restarted(self):
+        """run_step_multi returns pyrocq_restarted=True when RocqError + dead pyrocq.
 
-        When _ensure_pet raises RocqError and the pet process has exited
-        (poll() returns non-None), run_step_multi should detect the dead pet,
-        invalidate it, and return pet_restarted=True.
+        When _ensure_pyrocq raises RocqError and the pyrocq process has exited
+        (poll() returns non-None), run_step_multi should detect the dead pyrocq,
+        invalidate it, and return pyrocq_restarted=True.
         """
         from pyrocq import RocqError
 
@@ -412,20 +414,20 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a RocqError to raise from _ensure_pet
+        # Build a RocqError to raise from _ensure_pyrocq
         err = RocqError.__new__(RocqError)
-        err.message = "pet crashed unexpectedly"
+        err.message = "pyrocq crashed unexpectedly"
 
-        # Build a mock pet with dead process (poll() returns exit code)
-        mock_dead_pet = MagicMock()
-        mock_dead_pet.process = MagicMock()
-        mock_dead_pet.process.poll = MagicMock(return_value=1)
+        # Build a mock pyrocq with dead process (poll() returns exit code)
+        mock_dead_pyrocq = MagicMock()
+        mock_dead_pyrocq.process = MagicMock()
+        mock_dead_pyrocq.process.poll = MagicMock(return_value=1)
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_dead_pet
+        lifespan_state["pyrocq_client"] = mock_dead_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", side_effect=err):
+        with patch("rocq_mcp.server._ensure_pyrocq", side_effect=err):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto."],
@@ -435,15 +437,15 @@ class TestStepMultiReal:
             )
 
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
         assert "died" in result["error"].lower()
 
-    def test_petanque_error_with_alive_pet_returns_error(self):
-        """run_step_multi returns plain error when RocqError + alive pet.
+    def test_petanque_error_with_alive_pyrocq_returns_error(self):
+        """run_step_multi returns plain error when RocqError + alive pyrocq.
 
-        When _ensure_pet raises RocqError but the pet process is still
+        When _ensure_pyrocq raises RocqError but the pyrocq process is still
         alive (poll() returns None), run_step_multi should return a normal
-        error without pet_restarted.
+        error without pyrocq_restarted.
         """
         from pyrocq import RocqError
 
@@ -462,20 +464,20 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a RocqError to raise from _ensure_pet
+        # Build a RocqError to raise from _ensure_pyrocq
         err = RocqError.__new__(RocqError)
         err.message = "tactic failed"
 
-        # Build a mock pet with alive process (poll() returns None)
-        mock_alive_pet = MagicMock()
-        mock_alive_pet.process = MagicMock()
-        mock_alive_pet.process.poll = MagicMock(return_value=None)
+        # Build a mock pyrocq with alive process (poll() returns None)
+        mock_alive_pyrocq = MagicMock()
+        mock_alive_pyrocq.process = MagicMock()
+        mock_alive_pyrocq.process.poll = MagicMock(return_value=None)
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_alive_pet
+        lifespan_state["pyrocq_client"] = mock_alive_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", side_effect=err):
+        with patch("rocq_mcp.server._ensure_pyrocq", side_effect=err):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto."],
@@ -485,11 +487,11 @@ class TestStepMultiReal:
             )
 
         assert result["success"] is False
-        assert "pet_restarted" not in result
+        assert "pyrocq_restarted" not in result
         assert "tactic failed" in result["error"]
 
     def test_per_tactic_failure_tags_reason_tactic_failed(self):
-        """A per-tactic RocqError (tactic was rejected by Coq, pet
+        """A per-tactic RocqError (tactic was rejected by Coq, pyrocq
         still alive) must tag the entry with reason="tactic_failed" so
         agents can dispatch on it the same way they do on rocq_check
         mid-batch failures — not just `{success: False, error}`."""
@@ -508,19 +510,19 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a mock pet whose .run raises a live RocqError.
+        # Build a mock pyrocq whose .run raises a live RocqError.
         err = RocqError.__new__(RocqError)
         err.message = "Reference omega_bad_tactic not found."
-        mock_alive_pet = MagicMock()
-        mock_alive_pet.process = MagicMock()
-        mock_alive_pet.process.poll = MagicMock(return_value=None)
-        mock_alive_pet.run = MagicMock(side_effect=err)
+        mock_alive_pyrocq = MagicMock()
+        mock_alive_pyrocq.process = MagicMock()
+        mock_alive_pyrocq.process.poll = MagicMock(return_value=None)
+        mock_alive_pyrocq.run = MagicMock(side_effect=err)
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_alive_pet
+        lifespan_state["pyrocq_client"] = mock_alive_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_alive_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_alive_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["omega_bad_tactic.", "lia."],
@@ -540,13 +542,13 @@ class TestStepMultiReal:
 
 
 # ---------------------------------------------------------------------------
-# TestStepMultiIntegration: integration tests (require pet)
+# TestStepMultiIntegration: integration tests (require pyrocq)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestStepMultiIntegration:
-    """Integration tests for rocq_step_multi (require pet subprocess)."""
+    """Integration tests for rocq_step_multi (require pyrocq subprocess)."""
 
     @pytest.fixture(autouse=True)
     def _reset_state(self):
@@ -558,7 +560,7 @@ class TestStepMultiIntegration:
 
     @staticmethod
     def _make_state(timeout: float = 30.0) -> dict:
-        return {"pet_client": None, "pet_timeout": timeout}
+        return {"pyrocq_client": None, "pyrocq_timeout": timeout}
 
     @pytest.mark.asyncio
     async def test_step_multi_concept(self, workspace):
@@ -574,7 +576,7 @@ class TestStepMultiIntegration:
             run_start,
             run_step_multi,
         )
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         vfile = workspace / "step_multi_test.v"
         vfile.write_text(
@@ -633,7 +635,7 @@ class TestStepMultiIntegration:
             assert r4["success"] is True
             assert r4["proof_finished"] is True
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
 
 # ---------------------------------------------------------------------------
@@ -650,10 +652,10 @@ class TestStepMultiTimeoutBudget:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
     def _mock_pyrocq(self):
@@ -667,7 +669,7 @@ class TestStepMultiTimeoutBudget:
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
-        # Track what timeout was passed to pet.run
+        # Track what timeout was passed to pyrocq.run
         recorded_timeouts = []
 
         # Inject a mock state into the state table
@@ -682,22 +684,24 @@ class TestStepMultiTimeoutBudget:
             step=0,
         )
 
-        # Build a mock pet that records the timeout arg
-        mock_pet = MagicMock()
+        # Build a mock pyrocq that records the timeout arg
+        mock_pyrocq = MagicMock()
         new_state = _make_mock_state(proof_finished=False)
 
         def fake_run(state, tac, timeout=None):
             recorded_timeouts.append(timeout)
             return new_state
 
-        mock_pet.run = fake_run
-        mock_pet.complete_goals = MagicMock(return_value=_make_complete_goals(goals=[]))
+        mock_pyrocq.run = fake_run
+        mock_pyrocq.complete_goals = MagicMock(
+            return_value=_make_complete_goals(goals=[])
+        )
 
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
         with (
-            patch("rocq_mcp.server._ensure_pet", return_value=mock_pet),
+            patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
             patch("rocq_mcp.server._set_workspace_if_needed"),
         ):
             result = asyncio.run(
@@ -743,26 +747,28 @@ class TestStepMultiTimeoutBudget:
             step=0,
         )
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         new_state = _make_mock_state(proof_finished=False)
 
         def fake_run(state, tac, timeout=None):
             recorded_timeouts.append(timeout)
             return new_state
 
-        mock_pet.run = fake_run
-        mock_pet.complete_goals = MagicMock(return_value=_make_complete_goals(goals=[]))
+        mock_pyrocq.run = fake_run
+        mock_pyrocq.complete_goals = MagicMock(
+            return_value=_make_complete_goals(goals=[])
+        )
 
         # Very short timeout with many tactics: 2s / 20 tactics = 0.1
         # Should clamp to 1 via max(1, int(...))
-        lifespan_state = make_lifespan_state(pet_timeout=2.0)
+        lifespan_state = make_lifespan_state(pyrocq_timeout=2.0)
         lifespan_state["current_workspace"] = "/tmp"
 
         # Use 20 tactics (the maximum allowed)
         tactics_list = [f"tac{i}." for i in range(20)]
 
         with (
-            patch("rocq_mcp.server._ensure_pet", return_value=mock_pet),
+            patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
             patch("rocq_mcp.server._set_workspace_if_needed"),
         ):
             result = asyncio.run(
@@ -796,15 +802,17 @@ class TestStepMultiTimeoutBudget:
             step=0,
         )
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         new_state = _make_mock_state(proof_finished=False)
 
         def fake_run(state, tac, timeout=None):
             recorded_calls.append({"tactic": tac, "timeout": timeout})
             return new_state
 
-        mock_pet.run = fake_run
-        mock_pet.complete_goals = MagicMock(return_value=_make_complete_goals(goals=[]))
+        mock_pyrocq.run = fake_run
+        mock_pyrocq.complete_goals = MagicMock(
+            return_value=_make_complete_goals(goals=[])
+        )
 
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
@@ -813,7 +821,7 @@ class TestStepMultiTimeoutBudget:
         # Bullet markers (-/+/*) are not timeout-eligible
         # { and } are not timeout-eligible (no dot ending)
         with (
-            patch("rocq_mcp.server._ensure_pet", return_value=mock_pet),
+            patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
             patch("rocq_mcp.server._set_workspace_if_needed"),
         ):
             result = asyncio.run(
@@ -838,12 +846,12 @@ class TestStepMultiTimeoutBudget:
 
 
 # ---------------------------------------------------------------------------
-# TestStepMultiDeadPetDetection: dead pet inside tactic loop (TL-1)
+# TestStepMultiDeadPetDetection: dead pyrocq inside tactic loop (TL-1)
 # ---------------------------------------------------------------------------
 
 
 class TestStepMultiDeadPetDetection:
-    """Test that run_step_multi detects dead pet inside the tactic loop."""
+    """Test that run_step_multi detects dead pyrocq inside the tactic loop."""
 
     @pytest.fixture(autouse=True)
     def _reset_state_and_semaphore(self):
@@ -851,10 +859,10 @@ class TestStepMultiDeadPetDetection:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
     def _mock_pyrocq(self):
@@ -863,12 +871,12 @@ class TestStepMultiDeadPetDetection:
         yield
         cleanup()
 
-    def test_dead_pet_in_tactic_loop_returns_pet_restarted(self):
-        """When pet dies mid-tactic-loop, should return pet_restarted=True.
+    def test_dead_pyrocq_in_tactic_loop_returns_pyrocq_restarted(self):
+        """When pyrocq dies mid-tactic-loop, should return pyrocq_restarted=True.
 
         This tests the TL-1 fix: RocqError inside the tactic-loop
-        combined with _pet_alive() returning False triggers a re-raise,
-        which the outer handler catches and returns pet_restarted=True.
+        combined with _pyrocq_alive() returning False triggers a re-raise,
+        which the outer handler catches and returns pyrocq_restarted=True.
         """
         from pyrocq import RocqError
 
@@ -887,25 +895,25 @@ class TestStepMultiDeadPetDetection:
             step=0,
         )
 
-        # Build a RocqError for pet.run() to raise
+        # Build a RocqError for pyrocq.run() to raise
         err = RocqError.__new__(RocqError)
         err.message = "connection lost"
 
-        # Build a mock pet that dies when run() is called:
-        # _ensure_pet is patched to return mock_pet directly (no poll check),
-        # so pet.run() raises RocqError, then _pet_alive checks poll()
+        # Build a mock pyrocq that dies when run() is called:
+        # _ensure_pyrocq is patched to return mock_pyrocq directly (no poll check),
+        # so pyrocq.run() raises RocqError, then _pyrocq_alive checks poll()
         # which returns 1 (dead), triggering the re-raise path.
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        # poll() returns 1 (dead) when _pet_alive is checked after the error.
-        mock_pet.process.poll = MagicMock(return_value=1)
-        mock_pet.run = MagicMock(side_effect=err)
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        # poll() returns 1 (dead) when _pyrocq_alive is checked after the error.
+        mock_pyrocq.process.poll = MagicMock(return_value=1)
+        mock_pyrocq.run = MagicMock(side_effect=err)
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch("rocq_mcp.server._ensure_pet", return_value=mock_pet):
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq):
             result = asyncio.run(
                 run_step_multi(
                     tactics=["auto."],
@@ -915,16 +923,16 @@ class TestStepMultiDeadPetDetection:
             )
 
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
 
 
 # ---------------------------------------------------------------------------
-# TestStepMultiTimeoutForwarding: per-call timeout reaches _run_with_pet
+# TestStepMultiTimeoutForwarding: per-call timeout reaches _run_with_pyrocq
 # ---------------------------------------------------------------------------
 
 
 class TestStepMultiTimeoutForwarding:
-    """Per-call ``timeout`` is plumbed from run_step_multi to _run_with_pet.
+    """Per-call ``timeout`` is plumbed from run_step_multi to _run_with_pyrocq.
 
     The wrapper passes ``timeout=hard_timeout`` (= timeout + grace).
     Verifies the per-call value drives the budget, not the session default.
@@ -932,18 +940,18 @@ class TestStepMultiTimeoutForwarding:
 
     @pytest.mark.asyncio
     async def test_forwards_per_call_timeout(self, monkeypatch):
-        """run_step_multi(timeout=120) → _run_with_pet sees 120 + grace."""
+        """run_step_multi(timeout=120) → _run_with_pyrocq sees 120 + grace."""
         import rocq_mcp.server as srv
-        from rocq_mcp.interactive import _PET_TIMEOUT_GRACE, run_step_multi
+        from rocq_mcp.interactive import _PYROCQ_TIMEOUT_GRACE, run_step_multi
 
         captured: dict = {}
 
-        async def fake_run_with_pet(fn, lifespan_state, tool, **kw):
+        async def fake_run_with_pyrocq(fn, lifespan_state, tool, **kw):
             captured.update(kw)
             captured["tool"] = tool
             return {"success": True, "results": []}
 
-        monkeypatch.setattr(srv, "_run_with_pet", fake_run_with_pet)
+        monkeypatch.setattr(srv, "_run_with_pyrocq", fake_run_with_pyrocq)
 
         sid = add_mock_state(parent_id=None, tactic=None)
 
@@ -955,34 +963,34 @@ class TestStepMultiTimeoutForwarding:
             timeout=120.0,
         )
         assert captured["tool"] == "rocq_step_multi"
-        assert captured["timeout"] == 120.0 + _PET_TIMEOUT_GRACE
+        assert captured["timeout"] == 120.0 + _PYROCQ_TIMEOUT_GRACE
 
     @pytest.mark.asyncio
     async def test_default_uses_session_timeout(self, monkeypatch):
-        """Without timeout, falls back to lifespan_state['pet_timeout']."""
+        """Without timeout, falls back to lifespan_state['pyrocq_timeout']."""
         import rocq_mcp.server as srv
-        from rocq_mcp.interactive import _PET_TIMEOUT_GRACE, run_step_multi
+        from rocq_mcp.interactive import _PYROCQ_TIMEOUT_GRACE, run_step_multi
 
         captured: dict = {}
 
-        async def fake_run_with_pet(fn, lifespan_state, tool, **kw):
+        async def fake_run_with_pyrocq(fn, lifespan_state, tool, **kw):
             captured.update(kw)
             return {"success": True, "results": []}
 
-        monkeypatch.setattr(srv, "_run_with_pet", fake_run_with_pet)
+        monkeypatch.setattr(srv, "_run_with_pyrocq", fake_run_with_pyrocq)
 
         sid = add_mock_state(parent_id=None, tactic=None)
 
-        lifespan_state = make_lifespan_state(pet_timeout=45.0)
+        lifespan_state = make_lifespan_state(pyrocq_timeout=45.0)
         await run_step_multi(
             tactics=["auto."],
             lifespan_state=lifespan_state,
             from_state=sid,
         )
-        assert captured["timeout"] == 45.0 + _PET_TIMEOUT_GRACE
+        assert captured["timeout"] == 45.0 + _PYROCQ_TIMEOUT_GRACE
 
     @pytest.mark.asyncio
-    async def test_wrapper_clamps_to_pet_timeout_cap(self, monkeypatch):
+    async def test_wrapper_clamps_to_pyrocq_timeout_cap(self, monkeypatch):
         """rocq_step_multi clamps timeout to ROCQ_QUERY_TIMEOUT_CAP and echoes it."""
         import rocq_mcp.server as srv
 
@@ -996,7 +1004,7 @@ class TestStepMultiTimeoutForwarding:
 
         monkeypatch.setattr(srv, "run_step_multi", fake_run_step_multi)
 
-        ctx = SimpleNamespace(lifespan_context={"pet_timeout": 30.0})
+        ctx = SimpleNamespace(lifespan_context={"pyrocq_timeout": 30.0})
         result = await srv.rocq_step_multi(
             tactics=["auto."],
             from_state=1,
@@ -1021,7 +1029,7 @@ class TestStepMultiTimeoutForwarding:
 
         monkeypatch.setattr(srv, "run_step_multi", fake_run_step_multi)
 
-        ctx = SimpleNamespace(lifespan_context={"pet_timeout": 30.0})
+        ctx = SimpleNamespace(lifespan_context={"pyrocq_timeout": 30.0})
         result = await srv.rocq_step_multi(
             tactics=["auto."],
             from_state=1,

@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import PET_AVAILABLE
+from tests.conftest import PYROCQ_AVAILABLE
 
-pytestmark = pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+pytestmark = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
 
 from tests.conftest import make_lifespan_state as _make_lifespan_state  # noqa: E402
@@ -26,17 +26,17 @@ from tests.conftest import make_lifespan_state as _make_lifespan_state  # noqa: 
 
 @pytest.fixture
 def lifespan_state():
-    """Provide a lifespan_state and clean up pet on teardown."""
+    """Provide a lifespan_state and clean up pyrocq on teardown."""
     from collections import deque
 
-    from rocq_mcp.server import _invalidate_pet
+    from rocq_mcp.server import _invalidate_pyrocq
 
     state = _make_lifespan_state()
     # Add the recent_errors buffer that production app_lifespan
     # sets up — tests of recording behaviour depend on it.
     state["recent_errors"] = deque(maxlen=10)
     yield state
-    _invalidate_pet(state)
+    _invalidate_pyrocq(state)
 
 
 @pytest.fixture(autouse=True)
@@ -423,14 +423,14 @@ class TestCheckTimeout:
     async def test_timeout_single_tactic(self, workspace):
         """Use a looping tactic with a short timeout, verify timeout error."""
         from rocq_mcp.interactive import run_start, run_check
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         vfile = workspace / "check_timeout.v"
         vfile.write_text("Theorem t : True.\nProof. exact I. Qed.\n")
 
-        # Use a normal timeout for start (pet compilation takes time),
+        # Use a normal timeout for start (pyrocq compilation takes time),
         # then pass a short timeout explicitly to run_check.
-        state = _make_lifespan_state(pet_timeout=30.0)
+        state = _make_lifespan_state(pyrocq_timeout=30.0)
         try:
             sr = await run_start(
                 file=str(vfile.relative_to(workspace)),
@@ -452,7 +452,7 @@ class TestCheckTimeout:
             err_lower = cr["error"].lower()
             assert "timed out" in err_lower or "timeout" in err_lower
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
 
 # ---------------------------------------------------------------------------
@@ -740,7 +740,7 @@ class TestCheckProofTactics:
 
 
 # ---------------------------------------------------------------------------
-# TestCheckFocusDepth: focus_depth tracks bullet/brace nesting (real pet)
+# TestCheckFocusDepth: focus_depth tracks bullet/brace nesting (real pyrocq)
 # ---------------------------------------------------------------------------
 
 
@@ -812,11 +812,11 @@ class TestCheckFocusDepth:
 class TestCheckMultiCommandTimeout:
     """Test per-command Rocq timeout in multi-command run_check.
 
-    This is a mock-based test that does not require pet, so we override
+    This is a mock-based test that does not require pyrocq, so we override
     the module-level pytestmark skip.
     """
 
-    # Override module-level skip — this class uses mocks, not real pet
+    # Override module-level skip — this class uses mocks, not real pyrocq
     pytestmark = []
 
     @pytest.fixture(autouse=True)
@@ -825,10 +825,10 @@ class TestCheckMultiCommandTimeout:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
     def _mock_pyrocq(self):
@@ -874,28 +874,28 @@ class TestCheckMultiCommandTimeout:
             step=0,
         )
 
-        # Track timeouts passed to pet.run()
+        # Track timeouts passed to pyrocq.run()
         recorded_timeouts = []
 
         new_state = SimpleNamespace(st=43, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
 
         def fake_run(state, cmd, timeout=None):
             recorded_timeouts.append(timeout)
             return new_state
 
-        mock_pet.run = fake_run
+        mock_pyrocq.run = fake_run
 
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="intros. simpl. reflexivity.",
                 timeout=30.0,
@@ -911,14 +911,14 @@ class TestCheckMultiCommandTimeout:
 
 
 # ---------------------------------------------------------------------------
-# TestCheckClamp: mock-based clamp test (no pet required)
+# TestCheckClamp: mock-based clamp test (no pyrocq required)
 # ---------------------------------------------------------------------------
 
 
 class TestCheckClamp:
     """Mock-based test for the rocq_check wrapper's timeout-clamping path."""
 
-    # Override module-level skip — this class uses mocks, not real pet.
+    # Override module-level skip — this class uses mocks, not real pyrocq.
     pytestmark = []
 
     @pytest.mark.asyncio
@@ -936,7 +936,7 @@ class TestCheckClamp:
 
         monkeypatch.setattr(_server, "run_check", mock_run_check)
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = await rocq_check(
             body="intros.",

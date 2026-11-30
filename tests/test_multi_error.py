@@ -21,9 +21,9 @@ The feature is gated by:
 * ``ROCQ_COMPILE_MULTI_ERROR_TIMEOUT`` (float, default 5.0).
 
 The ``errors`` key is present only on ``reason == "compile_error"``
-failures when a ``lifespan_state`` is supplied (pet available).
+failures when a ``lifespan_state`` is supplied (pyrocq available).
 
-Most tests require a live rocq c + pet on PATH and skip otherwise;
+Most tests require a live rocq c + pyrocq on PATH and skip otherwise;
 the file itself must import cleanly without rocq.
 """
 
@@ -35,14 +35,14 @@ import pytest
 
 from tests.conftest import (
     COMPILER_AVAILABLE,
-    PET_AVAILABLE,
+    PYROCQ_AVAILABLE,
     _MockContext,
     make_lifespan_state,
 )
 
 pytestmark = pytest.mark.skipif(
-    not (COMPILER_AVAILABLE and PET_AVAILABLE),
-    reason="multi-error tests require rocq c + pet on PATH",
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="multi-error tests require rocq c + pyrocq on PATH",
 )
 
 
@@ -65,15 +65,15 @@ _VALID_CODES = {-32003, -32006}
 
 def _fresh_lifespan_state():
     """Build a full lifespan state with a real recent_errors deque."""
-    state = make_lifespan_state(pet_timeout=30.0)
+    state = make_lifespan_state(pyrocq_timeout=30.0)
     state["recent_errors"] = deque(maxlen=10)
     return state
 
 
 def _invalidate(state):
-    from rocq_mcp.server import _invalidate_pet
+    from rocq_mcp.server import _invalidate_pyrocq
 
-    _invalidate_pet(state)
+    _invalidate_pyrocq(state)
 
 
 # ---------------------------------------------------------------------------
@@ -492,9 +492,9 @@ class TestMultiErrorCap:
 
 
 class TestMultiErrorFallback:
-    """Pet-unavailable and unparseable-file fallbacks."""
+    """Pyrocq-unavailable and unparseable-file fallbacks."""
 
-    async def test_response_when_pet_unavailable(self, workspace):
+    async def test_response_when_pyrocq_unavailable(self, workspace):
         """No lifespan_state -> no enrichment, today's behaviour preserved.
 
         ``ctx=None`` makes ``rocq_compile_file`` route through with
@@ -503,11 +503,11 @@ class TestMultiErrorFallback:
         """
         from rocq_mcp.server import rocq_compile_file
 
-        path = workspace / "no_pet.v"
+        path = workspace / "no_pyrocq.v"
         path.write_text("Theorem broken : True.\n" "Proof.\n" "  exact 0.\n" "Qed.\n")
 
         result = await rocq_compile_file(
-            file="no_pet.v",
+            file="no_pyrocq.v",
             workspace=str(workspace),
             ctx=None,
         )
@@ -516,7 +516,7 @@ class TestMultiErrorFallback:
         assert "errors" not in result
 
     async def test_empty_errors_when_walker_finds_nothing(self, workspace, monkeypatch):
-        """``errors`` may be present and empty when the walker ran but pet
+        """``errors`` may be present and empty when the walker ran but pyrocq
         did not reproduce the rocq c failure.
 
         Construct this by stubbing ``collect_file_errors`` to return an empty
@@ -679,7 +679,7 @@ class TestMultiErrorEnvelopeContract:
 
 
 # ---------------------------------------------------------------------------
-# Walker timeout budget (no rocq c/pet needed — _run_with_pet is mocked)
+# Walker timeout budget (no rocq c/pyrocq needed — _run_with_pyrocq is mocked)
 # ---------------------------------------------------------------------------
 
 
@@ -689,7 +689,7 @@ class TestWalkerTimeoutBudget:
     takes effect instead of being silently clamped by the default ceiling
     (issue #29)."""
 
-    pytestmark = []  # override module rocq c/pet skip
+    pytestmark = []  # override module rocq c/pyrocq skip
 
     def _captured_timeout(self, tmp_path, monkeypatch, per_call, cap):
         import asyncio
@@ -703,11 +703,11 @@ class TestWalkerTimeoutBudget:
 
         seen = {}
 
-        async def fake_run_with_pet(fn, ls, tool, *, timeout, auto_record):
+        async def fake_run_with_pyrocq(fn, ls, tool, *, timeout, auto_record):
             seen["timeout"] = timeout
             return []
 
-        monkeypatch.setattr(_server, "_run_with_pet", fake_run_with_pet)
+        monkeypatch.setattr(_server, "_run_with_pyrocq", fake_run_with_pyrocq)
         asyncio.run(_ce._multi_error_walk(str(f), make_lifespan_state()))
         return seen["timeout"], _ce
 

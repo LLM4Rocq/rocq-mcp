@@ -1,6 +1,6 @@
 """Tests for the rocq_assumptions tool (run_assumptions).
 
-These tests mock run_query to avoid needing pet — they test result
+These tests mock run_query to avoid needing pyrocq — they test result
 formatting and the available_in_file enrichment.  rocq_assumptions
 is pure introspection (no classification); the verdict / classification
 fields live on rocq_verify.
@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from rocq_mcp.interactive import run_assumptions
-from tests.conftest import PET_AVAILABLE
+from tests.conftest import PYROCQ_AVAILABLE
 
-_pet_only = pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+_pyrocq_only = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
 
 class TestRunAssumptions:
@@ -23,7 +23,7 @@ class TestRunAssumptions:
 
     @pytest.fixture(autouse=True)
     def _patch_run_query(self, monkeypatch):
-        """Patch run_query to avoid needing pet."""
+        """Patch run_query to avoid needing pyrocq."""
         import rocq_mcp.interactive as _int
 
         self._query_result = {
@@ -413,24 +413,24 @@ class TestRunAssumptions:
 
 
 # ---------------------------------------------------------------------------
-# Integration tests (require pet)
+# Integration tests (require pyrocq)
 # ---------------------------------------------------------------------------
 
 
 from tests.conftest import make_lifespan_state as _make_lifespan_state  # noqa: E402
 
 
-@_pet_only
+@_pyrocq_only
 class TestAssumptionsFileModeIntegration:
-    """Integration tests for run_assumptions with file mode (require pet)."""
+    """Integration tests for run_assumptions with file mode (require pyrocq)."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = _make_lifespan_state()
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
     async def test_closed_theorem_via_file(self, workspace, lifespan_state):
@@ -488,7 +488,7 @@ class TestAssumptionsFileModeIntegration:
 
 
 # ---------------------------------------------------------------------------
-# MCP wrapper tests (no pet required)
+# MCP wrapper tests (no pyrocq required)
 # ---------------------------------------------------------------------------
 
 
@@ -533,7 +533,7 @@ class TestRocqAssumptionsWrapper:
         monkeypatch.setattr(_server, "run_assumptions", mock_run_assumptions)
         monkeypatch.setattr(_server, "_validate_workspace", lambda ws: None)
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         await rocq_assumptions(
             name="my_thm",
@@ -562,7 +562,7 @@ class TestRocqAssumptionsWrapper:
         monkeypatch.setattr(_server, "run_assumptions", mock_run_assumptions)
         monkeypatch.setattr(_server, "_validate_workspace", lambda ws: None)
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = await rocq_assumptions(
             name="my_thm",
@@ -583,10 +583,10 @@ class TestRocqAssumptionsWrapper:
 
 class TestAssumptionsAvailableInFile:
     """When run_query fails (e.g. theorem not found), run_assumptions should
-    attach ``available_in_file`` populated by the cached pet.toc lookup.
+    attach ``available_in_file`` populated by the cached pyrocq.toc lookup.
 
     These tests mock both ``run_query`` and ``_fetch_available_in_file`` so
-    they don't need a real pet.
+    they don't need a real pyrocq.
     """
 
     @pytest.mark.asyncio
@@ -715,8 +715,8 @@ class TestAssumptionsAvailableInFile:
     async def test_transport_failure_skips_enrichment(
         self, monkeypatch, transport_reason
     ):
-        """Pet-transport failures must NOT trigger the extra ``pet.toc``
-        call — the pet is already stressed/dead, so hammering it with a
+        """Pyrocq-transport failures must NOT trigger the extra ``pyrocq.toc``
+        call — the pyrocq is already stressed/dead, so hammering it with a
         speculative enrichment wastes resources.
         """
         import rocq_mcp.interactive as _int
@@ -724,7 +724,7 @@ class TestAssumptionsAvailableInFile:
         async def mock_run_query(**kwargs):
             return {
                 "success": False,
-                "error": "Pet timed out / lock contended / OOM.",
+                "error": "Pyrocq timed out / lock contended / OOM.",
                 "reason": transport_reason,
             }
 
@@ -746,15 +746,15 @@ class TestAssumptionsAvailableInFile:
 
         assert result["success"] is False
         assert result["reason"] == transport_reason
-        # Crucially: no enrichment fields, no extra pet call.
+        # Crucially: no enrichment fields, no extra pyrocq call.
         assert "available_in_file" not in result
         assert called["count"] == 0
 
     @pytest.mark.asyncio
-    async def test_pet_restarted_crashed_skips_enrichment(self, monkeypatch):
-        """``reason="crashed"`` *with* ``pet_restarted: True`` means the
-        pet process actually died — skip the extra ``pet.toc`` call.
-        (A bare ``reason="crashed"`` without ``pet_restarted`` is a live
+    async def test_pyrocq_restarted_crashed_skips_enrichment(self, monkeypatch):
+        """``reason="crashed"`` *with* ``pyrocq_restarted: True`` means the
+        pyrocq process actually died — skip the extra ``pyrocq.toc`` call.
+        (A bare ``reason="crashed"`` without ``pyrocq_restarted`` is a live
         Coq error — typo recovery — and DOES trigger enrichment; that
         path is covered by ``test_typo_failure_records_not_found_reason``.)
         """
@@ -763,9 +763,9 @@ class TestAssumptionsAvailableInFile:
         async def mock_run_query(**kwargs):
             return {
                 "success": False,
-                "error": "Pet process died.",
+                "error": "Pyrocq process died.",
                 "reason": "crashed",
-                "pet_restarted": True,
+                "pyrocq_restarted": True,
             }
 
         called = {"count": 0}
@@ -786,7 +786,7 @@ class TestAssumptionsAvailableInFile:
 
         assert result["success"] is False
         assert result["reason"] == "crashed"
-        assert result["pet_restarted"] is True
+        assert result["pyrocq_restarted"] is True
         assert "available_in_file" not in result
         assert called["count"] == 0
 
@@ -797,7 +797,7 @@ class TestAssumptionsAvailableInFile:
         the propagated reason to ``"not_found"`` AND record a
         ``rocq_diag``-visible entry under that reason.  Otherwise the
         diagnostic buffer mis-attributes the error to ``"crashed"``
-        (the generic reason ``_run_with_pet`` sets on Coq errors).
+        (the generic reason ``_run_with_pyrocq`` sets on Coq errors).
         """
         from collections import deque
         import rocq_mcp.interactive as _int
@@ -934,7 +934,7 @@ class TestAssumptionsAvailableInFile:
 
 
 # ---------------------------------------------------------------------------
-# Tests for ``_collect_toc_names`` (pure helper, no pet).
+# Tests for ``_collect_toc_names`` (pure helper, no pyrocq).
 # ---------------------------------------------------------------------------
 
 

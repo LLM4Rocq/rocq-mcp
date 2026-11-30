@@ -1,6 +1,6 @@
 """Cross-tool unified envelope contract.
 
-Every pet-touching tool emits the same failure envelope:
+Every pyrocq-touching tool emits the same failure envelope:
 ``{success: False, error: str, reason: str, ...}``.  This file pins
 that contract by exercising several failure modes per tool and
 asserting the shape, so a regression where one tool silently drops
@@ -11,13 +11,13 @@ the response.
 Coverage matrix:
 
 - ``TestUnifiedFailureEnvelope`` — validation failures on the five
-  pet-touching ``run_*`` core implementations.
+  pyrocq-touching ``run_*`` core implementations.
 - ``TestWrapperNoContextEnvelope`` — every ``@mcp.tool`` wrapper at
   the ``ctx is None`` boundary (8 tools).
-- ``TestPetSideEnvelope`` — pet-side failures (``crashed`` / live
+- ``TestPetSideEnvelope`` — pyrocq-side failures (``crashed`` / live
   RocqError, ``unavailable`` / FileNotFoundError, ``crashed`` /
-  OSError) routed through ``_run_with_pet`` directly.  Mocks the
-  pet client so the test exercises every except arm without needing
+  OSError) routed through ``_run_with_pyrocq`` directly.  Mocks the
+  pyrocq client so the test exercises every except arm without needing
   a real subprocess.
 - ``TestCompileEnvelope`` — ``rocq_compile`` / ``rocq_compile_file``
   validation and compile_error paths.
@@ -36,12 +36,12 @@ from rocq_mcp.interactive import (
     run_start,
     run_step_multi,
 )
-from tests.conftest import make_lifespan_state, mock_pet, patch_psutil_rss
+from tests.conftest import make_lifespan_state, mock_pyrocq, patch_psutil_rss
 
 # Required keys on every failure envelope.  ``reason`` is required
 # because that's what agents key on to decide retry / recovery
 # strategy; without it a "validation" failure looks identical to a
-# pet crash.
+# pyrocq crash.
 _ENVELOPE_REQUIRED_FAILURE_KEYS = {"success", "error", "reason"}
 
 # Legacy keys that must NEVER appear on a v2 response.  Catches the
@@ -67,7 +67,7 @@ def _assert_failure_envelope(result: dict, *, expected_reason: str | None = None
 
 
 class TestUnifiedFailureEnvelope:
-    """One canonical failure per pet-touching tool — same envelope shape."""
+    """One canonical failure per pyrocq-touching tool — same envelope shape."""
 
     @pytest.mark.asyncio
     async def test_run_assumptions_validation_failure(self):
@@ -213,104 +213,106 @@ class TestWrapperNoContextEnvelope:
 
 
 class TestPetSideEnvelope:
-    """Each pet-side failure path through ``_run_with_pet`` produces the
+    """Each pyrocq-side failure path through ``_run_with_pyrocq`` produces the
     unified envelope with the right ``reason``.  The prior contract
     test only covered the ``validation`` branch — these mock-based
-    tests close the four remaining pet-side reasons (``crashed`` /
+    tests close the four remaining pyrocq-side reasons (``crashed`` /
     live RocqError, ``crashed`` / OSError, ``unavailable`` /
     FileNotFoundError, ``unavailable`` / ImportError)."""
 
     @pytest.mark.asyncio
     async def test_live_petanque_error_envelope(self, monkeypatch):
-        """A RocqError with pet still alive: ``reason=crashed``,
-        no ``pet_restarted``."""
+        """A RocqError with pyrocq still alive: ``reason=crashed``,
+        no ``pyrocq_restarted``."""
         import rocq_mcp.server as _server
-        from rocq_mcp.server import _run_with_pet
+        from rocq_mcp.server import _run_with_pyrocq
         from pyrocq import RocqError
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
-        m = mock_pet()
+        m = mock_pyrocq()
         ls = make_lifespan_state()
-        ls["pet_client"] = m
+        ls["pyrocq_client"] = m
         ls["recent_errors"] = deque(maxlen=10)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: m)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: m)
 
-        def fn(pet):
+        def fn(pyrocq):
             raise RocqError(99, "Reference foo not found.")
 
         _assert_failure_envelope(
-            await _run_with_pet(fn, ls, "rocq_query"),
+            await _run_with_pyrocq(fn, ls, "rocq_query"),
             expected_reason="crashed",
         )
 
     @pytest.mark.asyncio
     async def test_dead_petanque_error_envelope(self, monkeypatch):
-        """RocqError with pet dead (poll() != None): ``reason=crashed``,
-        ``pet_restarted=True``."""
+        """RocqError with pyrocq dead (poll() != None): ``reason=crashed``,
+        ``pyrocq_restarted=True``."""
         import rocq_mcp.server as _server
-        from rocq_mcp.server import _run_with_pet
+        from rocq_mcp.server import _run_with_pyrocq
         from pyrocq import RocqError
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
-        m = mock_pet(alive=False)
+        m = mock_pyrocq(alive=False)
         ls = make_lifespan_state()
-        ls["pet_client"] = m
+        ls["pyrocq_client"] = m
         ls["recent_errors"] = deque(maxlen=10)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: m)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: m)
         monkeypatch.setattr(
-            _server, "_invalidate_pet", lambda lstate: lstate.update(pet_client=None)
+            _server,
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn(pet):
-            raise RocqError(99, "pet died mid-call")
+        def fn(pyrocq):
+            raise RocqError(99, "pyrocq died mid-call")
 
-        result = await _run_with_pet(fn, ls, "rocq_query")
+        result = await _run_with_pyrocq(fn, ls, "rocq_query")
         _assert_failure_envelope(result, expected_reason="crashed")
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
 
     @pytest.mark.asyncio
     async def test_oserror_envelope(self, monkeypatch):
-        """An OSError-class exception: ``reason=crashed``, no pet kill."""
+        """An OSError-class exception: ``reason=crashed``, no pyrocq kill."""
         import rocq_mcp.server as _server
-        from rocq_mcp.server import _run_with_pet
+        from rocq_mcp.server import _run_with_pyrocq
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
-        m = mock_pet()
+        m = mock_pyrocq()
         ls = make_lifespan_state()
-        ls["pet_client"] = m
+        ls["pyrocq_client"] = m
         ls["recent_errors"] = deque(maxlen=10)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: m)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: m)
 
-        def fn(pet):
+        def fn(pyrocq):
             raise OSError("disk full")
 
         _assert_failure_envelope(
-            await _run_with_pet(fn, ls, "rocq_query"),
+            await _run_with_pyrocq(fn, ls, "rocq_query"),
             expected_reason="crashed",
         )
 
     @pytest.mark.asyncio
     async def test_file_not_found_envelope(self, monkeypatch):
-        """FileNotFoundError (pet binary missing): ``reason=unavailable``."""
+        """FileNotFoundError (pyrocq binary missing): ``reason=unavailable``."""
         import rocq_mcp.server as _server
-        from rocq_mcp.server import _run_with_pet
+        from rocq_mcp.server import _run_with_pyrocq
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
-        m = mock_pet()
+        m = mock_pyrocq()
         ls = make_lifespan_state()
-        ls["pet_client"] = m
+        ls["pyrocq_client"] = m
         ls["recent_errors"] = deque(maxlen=10)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: m)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: m)
 
-        def fn(pet):
-            raise FileNotFoundError("pet binary missing")
+        def fn(pyrocq):
+            raise FileNotFoundError("pyrocq binary missing")
 
         _assert_failure_envelope(
-            await _run_with_pet(fn, ls, "rocq_query"),
+            await _run_with_pyrocq(fn, ls, "rocq_query"),
             expected_reason="unavailable",
         )
 
@@ -318,20 +320,20 @@ class TestPetSideEnvelope:
     async def test_pyrocq_unavailable_envelope(self, monkeypatch):
         """ImportError on pyrocq: ``reason=unavailable``."""
         import sys
-        from rocq_mcp.server import _run_with_pet
+        from rocq_mcp.server import _run_with_pyrocq
 
         monkeypatch.setitem(sys.modules, "pyrocq", None)
         ls = make_lifespan_state()
         ls["recent_errors"] = deque(maxlen=10)
         _assert_failure_envelope(
-            await _run_with_pet(lambda pet: None, ls, "rocq_query"),
+            await _run_with_pyrocq(lambda pyrocq: None, ls, "rocq_query"),
             expected_reason="unavailable",
         )
 
 
 class TestCompileEnvelope:
     """rocq_compile / rocq_compile_file go through a different code path
-    than the pet-touching tools (no _run_with_pet wrapper) so the
+    than the pyrocq-touching tools (no _run_with_pyrocq wrapper) so the
     envelope contract is tested separately here.  The audit found that
     these two tools were the most likely place for ``reason`` to drift
     because their failure paths predate the unified-envelope migration."""

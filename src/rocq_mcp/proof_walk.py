@@ -1,7 +1,7 @@
-"""Chunked pet.run multi-error walker.
+"""Chunked pyrocq.run multi-error walker.
 
-Given a Rocq source file and an open pet (pyrocq) client, walks the file
-incrementally using ``pet.get_root_state`` + chunked ``pet.run``, attributing
+Given a Rocq source file and an open pyrocq (pyrocq) client, walks the file
+incrementally using ``pyrocq.get_root_state`` + chunked ``pyrocq.run``, attributing
 each error to its surrounding proof when possible.  The walk is fail-fast at
 the top level: it stops at the first inter-chunk / whole-file error (see
 :func:`collect_file_errors`) rather than reporting the cascade that follows a
@@ -58,7 +58,7 @@ class ProofError:
 
     ``proof_name`` is ``None`` for top-level / inter-chunk errors (e.g. a
     broken ``Require Import``) and for the synthetic single-chunk fallback
-    used when ``pet.toc`` is unavailable.
+    used when ``pyrocq.toc`` is unavailable.
 
     ``kind`` mirrors the coq-lsp ``detail`` string for named entries
     (``"Theorem"`` / ``"Instance"`` / ...) and is the sentinel
@@ -66,7 +66,7 @@ class ProofError:
     whole-file fallback chunk.
 
     Line numbers are 0-based and inclusive on both ends, matching the
-    ranges produced by ``pet.toc``.
+    ranges produced by ``pyrocq.toc``.
     """
 
     proof_name: str | None
@@ -94,8 +94,8 @@ def _split_into_lines(source: str) -> list[str]:
     return source.splitlines()
 
 
-def _safe_toc(pet: Any, file: str) -> list[Any] | None:
-    """Run ``pet.toc(file)``, returning ``None`` on any expected failure.
+def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
+    """Run ``pyrocq.toc(file)``, returning ``None`` on any expected failure.
 
     The two failure modes observed in practice are :class:`RocqError`
     (parse failures inside coq-lsp) and :class:`TypeError` (raised by
@@ -108,7 +108,7 @@ def _safe_toc(pet: Any, file: str) -> list[Any] | None:
         RocqError = ()  # type: ignore[assignment]
 
     try:
-        return pet.toc(file)
+        return pyrocq.toc(file)
     except RocqError:
         return None
     except TypeError:
@@ -116,9 +116,9 @@ def _safe_toc(pet: Any, file: str) -> list[Any] | None:
 
 
 def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
-    """Flatten, filter and dedupe walkable entries from ``pet.toc`` output.
+    """Flatten, filter and dedupe walkable entries from ``pyrocq.toc`` output.
 
-    ``pet.toc`` returns ``list[(section_name, list[TocElement])]``.  We
+    ``pyrocq.toc`` returns ``list[(section_name, list[TocElement])]``.  We
     flatten one level and recurse into ``children`` to surface entries
     that live inside ``Section``/``Module`` blocks.  Entries are kept
     only when:
@@ -127,7 +127,7 @@ def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
     * a non-empty ``name`` is present.
 
     Duplicates are collapsed by the key ``(name, start_line, detail)`` —
-    pet emits duplicate rows for constructors/fields and for mutual
+    pyrocq emits duplicate rows for constructors/fields and for mutual
     inductives sharing a range; we want a single chunk per proof.
     """
     flat: list[Any] = []
@@ -175,7 +175,7 @@ def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
 
 @dataclass(frozen=True)
 class _Chunk:
-    """A contiguous slice of the file submitted as one ``pet.run`` call."""
+    """A contiguous slice of the file submitted as one ``pyrocq.run`` call."""
 
     start_line: int
     end_line: int  # inclusive
@@ -258,12 +258,12 @@ def _chunk_text(lines: list[str], chunk: _Chunk) -> str:
 def collect_file_errors(
     file: str,
     source: str,
-    pet: Any,
+    pyrocq: Any,
     *,
     per_call_timeout: float = 5.0,
     max_errors: int = 20,
 ) -> list[ProofError] | None:
-    """Walk *file* via incremental ``pet.run`` chunked by toc.
+    """Walk *file* via incremental ``pyrocq.run`` chunked by toc.
 
     Returns:
         * ``None`` if the initial state cannot be obtained — the caller
@@ -271,7 +271,7 @@ def collect_file_errors(
         * ``[]`` if the walker found no errors.
         * ``list[ProofError]`` when errors were found.
 
-    ``per_call_timeout`` is the timeout passed to every ``pet.run`` call —
+    ``per_call_timeout`` is the timeout passed to every ``pyrocq.run`` call —
     mandatory because pathological tactics such as ``vm_compute`` can
     wedge the RPC indefinitely otherwise.
 
@@ -294,7 +294,7 @@ def collect_file_errors(
             code: int = -32003
             message: str = ""
 
-    toc_result = _safe_toc(pet, file)
+    toc_result = _safe_toc(pyrocq, file)
     if toc_result is None:
         entries: list[Any] = []
     else:
@@ -304,7 +304,7 @@ def collect_file_errors(
     lines = _split_into_lines(source)
 
     try:
-        state = pet.get_root_state(file)
+        state = pyrocq.get_root_state(file)
     except Exception:
         return None
 
@@ -319,7 +319,7 @@ def collect_file_errors(
         if not body.strip():
             continue
         try:
-            state = pet.run(state, body, timeout=timeout_arg)
+            state = pyrocq.run(state, body, timeout=timeout_arg)
         except RocqError as e:
             code = getattr(e, "code", -32003)
             message = getattr(e, "message", "") or str(e)
@@ -348,7 +348,7 @@ def collect_file_errors(
                 break
             resume_line = chunks[idx + 1].start_line
             try:
-                state = pet.get_state_at_pos(file, resume_line, 0)
+                state = pyrocq.get_state_at_pos(file, resume_line, 0)
             except Exception:
                 break
 

@@ -1,9 +1,9 @@
 """Tests for Rocq sentence utilities and interactive auto-solving via step_multi.
 
-Part A: Unit tests for helper functions (NO rocq c/pet needed)
+Part A: Unit tests for helper functions (NO rocq c/pyrocq needed)
     - TestFindSentenceEnd: _find_sentence_end sentence splitting
 
-Part B: Integration tests (require pet)
+Part B: Integration tests (require pyrocq)
     - Uses run_start + run_step_multi with standard automation tactics
     - TestAutoSolveTrivial, TestAutoSolveLia, TestAutoSolveRing,
       TestAutoSolveWithPreamble, TestAutoSolveUnsolvable,
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import PET_AVAILABLE
+from tests.conftest import PYROCQ_AVAILABLE
 from rocq_mcp.compile import (
     _find_sentence_end,
     _is_focus_token,
@@ -44,7 +44,7 @@ AUTO_TACTICS = [
 
 
 # =========================================================================
-# PART A: Unit tests (no rocq c/pet needed)
+# PART A: Unit tests (no rocq c/pyrocq needed)
 # =========================================================================
 
 
@@ -224,14 +224,16 @@ class TestIsFocusToken:
 
 
 # =========================================================================
-# PART B: Integration tests via run_start + run_step_multi (require pet)
+# PART B: Integration tests via run_start + run_step_multi (require pyrocq)
 # =========================================================================
 
-pytestmark_pet = pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+pytestmark_pyrocq = pytest.mark.skipif(
+    not PYROCQ_AVAILABLE, reason="pyrocq not available"
+)
 
 
 def _make_state(timeout: float = 30.0) -> dict:
-    return {"pet_client": None, "pet_timeout": timeout}
+    return {"pyrocq_client": None, "pyrocq_timeout": timeout}
 
 
 async def _auto_solve(workspace, source, theorem, preamble_tactics=None, state=None):
@@ -302,12 +304,12 @@ async def _auto_solve(workspace, source, theorem, preamble_tactics=None, state=N
 
 @pytest.fixture
 def lifespan_state():
-    """Provide a lifespan_state and clean up pet on teardown."""
-    from rocq_mcp.server import _invalidate_pet
+    """Provide a lifespan_state and clean up pyrocq on teardown."""
+    from rocq_mcp.server import _invalidate_pyrocq
 
     state = _make_state()
     yield state
-    _invalidate_pet(state)
+    _invalidate_pyrocq(state)
 
 
 @pytest.fixture(autouse=True)
@@ -320,7 +322,7 @@ def reset_state_table():
     _state_invalidate_all()
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveTrivial:
     """Trivially true problems solved by trivial/exact I."""
 
@@ -367,7 +369,7 @@ class TestAutoSolveTrivial:
         assert result["solved"] is True
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveLia:
     """Arithmetic problems solved by lia."""
 
@@ -400,7 +402,7 @@ class TestAutoSolveLia:
         assert result["solved"] is True
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveRing:
     """Ring/field arithmetic problems."""
 
@@ -438,7 +440,7 @@ class TestAutoSolveRing:
         assert result["solved"] is True
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveWithPreamble:
     """Tests for problems that need preamble tactics before automation."""
 
@@ -480,7 +482,7 @@ class TestAutoSolveWithPreamble:
         )
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveUnsolvable:
     """Problems that standard automation should NOT solve."""
 
@@ -526,7 +528,7 @@ class TestAutoSolveUnsolvable:
         assert result["solved"] is False
 
 
-@pytestmark_pet
+@pytestmark_pyrocq
 class TestAutoSolveEdgeCases:
     """Edge cases for auto-solving via step_multi."""
 

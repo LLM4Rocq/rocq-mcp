@@ -436,7 +436,7 @@ class TestCompileWarningsTruncation:
 #                              -> capture_position_state (mocked)
 #                              -> _merge_compile_error_state
 # All mocks attach at ``capture_position_state`` (the boundary between the
-# orchestrator and the PET subprocess) so that the status-derivation logic
+# orchestrator and the PYROCQ subprocess) so that the status-derivation logic
 # inside ``_capture_compile_error_state`` is actually exercised.
 #
 # ``_fake_compiler_result``, ``_patch_compile_error``,
@@ -466,7 +466,7 @@ class TestStateCaptureStatus:
 
         async def _mock_cps(**kwargs):
             captured.update(kwargs)
-            return {"success": False, "error": "boom", "pet_restarted": True}
+            return {"success": False, "error": "boom", "pyrocq_restarted": True}
 
         _patch_capture_position_state(monkeypatch, _mock_cps)
 
@@ -492,17 +492,17 @@ class TestStateCaptureStatus:
                 {
                     "success": False,
                     "error": "Compile error state capture timed out after 5.0s.",
-                    "pet_restarted": True,
+                    "pyrocq_restarted": True,
                     "reason": "timeout",
                 },
                 "timeout",
             ),
             (
-                "crashed_pet_restarted",
+                "crashed_pyrocq_restarted",
                 {
                     "success": False,
-                    "error": "Pet process died: BrokenPipeError",
-                    "pet_restarted": True,
+                    "error": "Pyrocq process died: BrokenPipeError",
+                    "pyrocq_restarted": True,
                     "reason": "crashed",
                 },
                 "crashed",
@@ -512,7 +512,7 @@ class TestStateCaptureStatus:
                 {
                     "success": False,
                     "error": (
-                        "Compile error state capture: pet is busy "
+                        "Compile error state capture: pyrocq is busy "
                         "(lock contention). Try again."
                     ),
                     "reason": "lock_contended",
@@ -534,7 +534,7 @@ class TestStateCaptureStatus:
             ),
             (
                 "default_to_crashed_when_no_reason",
-                {"success": False, "error": "Pet died unexpectedly"},
+                {"success": False, "error": "Pyrocq died unexpectedly"},
                 "crashed",
             ),
         ],
@@ -695,7 +695,7 @@ class TestStateCaptureStatus:
         assert "state_capture_status" not in result
 
     def test_enrichment_timeout_capped_at_5s(self, workspace, monkeypatch):
-        """The capture-side timeout must be min(pet_timeout, 5.0)."""
+        """The capture-side timeout must be min(pyrocq_timeout, 5.0)."""
         _patch_compile_error(monkeypatch, _DEFAULT_STDERR)
         from rocq_mcp import server as _server
 
@@ -703,7 +703,7 @@ class TestStateCaptureStatus:
 
         async def _mock_cps(**kwargs):
             recorded["timeout"] = kwargs.get("timeout")
-            return {"success": False, "error": "boom", "pet_restarted": True}
+            return {"success": False, "error": "boom", "pyrocq_restarted": True}
 
         _patch_capture_position_state(monkeypatch, _mock_cps)
 
@@ -712,17 +712,17 @@ class TestStateCaptureStatus:
                 "x",
                 str(workspace),
                 60,
-                # pet_timeout 30 must be capped to 5.0 by the orchestration.
+                # pyrocq_timeout 30 must be capped to 5.0 by the orchestration.
                 lifespan_state=make_lifespan_state(),
             )
         )
 
         assert recorded["timeout"] == 5.0
 
-    def test_enrichment_timeout_floor_when_pet_timeout_below_cap(
+    def test_enrichment_timeout_floor_when_pyrocq_timeout_below_cap(
         self, workspace, monkeypatch
     ):
-        """When pet_timeout < 5.0, the recorded timeout is the lower pet_timeout."""
+        """When pyrocq_timeout < 5.0, the recorded timeout is the lower pyrocq_timeout."""
         _patch_compile_error(monkeypatch, _DEFAULT_STDERR)
         from rocq_mcp import server as _server
 
@@ -730,7 +730,7 @@ class TestStateCaptureStatus:
 
         async def _mock_cps(**kwargs):
             recorded["timeout"] = kwargs.get("timeout")
-            return {"success": False, "error": "boom", "pet_restarted": True}
+            return {"success": False, "error": "boom", "pyrocq_restarted": True}
 
         _patch_capture_position_state(monkeypatch, _mock_cps)
 
@@ -739,7 +739,7 @@ class TestStateCaptureStatus:
                 "x",
                 str(workspace),
                 60,
-                lifespan_state=make_lifespan_state(pet_timeout=2.0),
+                lifespan_state=make_lifespan_state(pyrocq_timeout=2.0),
             )
         )
 
@@ -784,7 +784,7 @@ class TestRocqCompileWrapper:
             _server, "run_compile_with_state", mock_run_compile_with_state
         )
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = _call_rocq_compile(
             source="Check nat.",

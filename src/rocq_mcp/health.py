@@ -3,7 +3,7 @@
 
 This module is deliberately *generic*: it does not assume any particular
 opam layout.  It reports the toolchain the running server actually
-resolves (the ``rocq c`` / ``pet`` binaries on the server process's
+resolves (the ``rocq c`` / ``pyrocq`` binaries on the server process's
 ``PATH``) and, when the install looks like opam, the active switch.  When
 it does not look like opam (a system install, a Nix store path, a
 hand-built ``rocq c``), it degrades gracefully: the binary paths and
@@ -32,7 +32,7 @@ from typing import Any
 import rocq_mcp as _rocq_mcp  # for __version__
 import rocq_mcp.server as _server
 
-# Short per-probe budget for the ``rocq --print-version`` / ``pet --version``
+# Short per-probe budget for the ``rocq --print-version`` / ``pyrocq --version``
 # subprocess.  These are fast (tens of ms); the cap is pure insurance against
 # a wedged binary so a health check never hangs the event loop's worker thread.
 _VERSION_TIMEOUT: float = 5.0
@@ -46,7 +46,7 @@ _OPAM_TIMEOUT: float = 15.0
 _OPAM_ENV_LINE = re.compile(r"^(\w+)='(.*)'; export \1;?\s*$")
 
 # Environment keys opam may emit that we propagate into the live process so a
-# respawned pet / next rocq c invocation resolves the new switch.  Anything opam
+# respawned pyrocq / next rocq c invocation resolves the new switch.  Anything opam
 # prints that is not in this set is ignored (defensive: we never blindly trust
 # arbitrary KEY=VALUE pairs into our own environment).
 #
@@ -81,7 +81,7 @@ def _resolve_binary(name: str) -> str | None:
 
     ``shutil.which`` handles both bare names (searched on ``PATH``) and
     explicit paths (returned if executable), which is exactly the
-    resolution ``rocq c`` / ``pet`` undergo at call time.  Returns ``None``
+    resolution ``rocq c`` / ``pyrocq`` undergo at call time.  Returns ``None``
     when nothing resolves.
     """
     return shutil.which(name)
@@ -92,7 +92,7 @@ def _binary_version(path: str | None, args: list[str]) -> str | None:
 
     Best-effort: any OSError / non-zero exit / timeout yields ``None`` so a
     health probe never raises.  ``rocq --print-version`` and
-    ``pet --version`` both return promptly; the timeout is insurance.
+    ``pyrocq --version`` both return promptly; the timeout is insurance.
     """
     if not path:
         return None
@@ -205,25 +205,25 @@ def _detect_switch(compiler_path: str | None) -> dict[str, Any]:
 def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
     """Build the response dict for the ``rocq_health`` tool.
 
-    Read-only: never spawns pet (mirrors ``rocq_diag``).  Reports the
+    Read-only: never spawns pyrocq (mirrors ``rocq_diag``).  Reports the
     toolchain the server actually resolves plus a coarse ``ok`` health
     verdict and human-readable ``warnings``.  See ``rocq_health`` for the
     output schema.
     """
     compiler = _server._compiler_argv()
     compiler_path = _resolve_binary(compiler[0])
-    pet_path = _resolve_binary(os.environ.get("PYROCQ_SERVER") or "pyrocq-server")
+    pyrocq_path = _resolve_binary(os.environ.get("PYROCQ_SERVER") or "pyrocq-server")
 
     try:
-        import pyrocq  # noqa: F401
+        import pyrocq as _pyrocq_pkg  # noqa: F401
 
         pyrocq_importable = True
     except ImportError:
         pyrocq_importable = False
 
-    client = lifespan_state.get("pet_client")
-    pet_running = client is not None and getattr(client, "process", None) is not None
-    pet_pid = client.process.pid if pet_running else None
+    client = lifespan_state.get("pyrocq_client")
+    pyrocq_running = client is not None and getattr(client, "process", None) is not None
+    pyrocq_pid = client.process.pid if pyrocq_running else None
 
     switch = _detect_switch(compiler_path)
 
@@ -233,7 +233,7 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
             f"compiler {compiler[0]!r} not found on PATH — "
             "compilation tools will fail. Check the switch / ROCQ_COMPILER_BINARY."
         )
-    if pet_path is None:
+    if pyrocq_path is None:
         warnings.append(
             "`pyrocq-server` not found (PATH / PYROCQ_SERVER) — interactive tools and proof-state "
             'enrichment will return reason="unavailable".'
@@ -250,7 +250,7 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
         )
 
     # "ok" = the server can do its core job: rocq c resolves.  Interactive
-    # capability (pet + pyrocq) is reported separately so a compiler-only
+    # capability (pyrocq + pyrocq) is reported separately so a compiler-only
     # deployment still reads as healthy.
     ok = compiler_path is not None
 
@@ -267,13 +267,13 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
                 "path": compiler_path,
                 "version": _binary_version(compiler_path, ["--print-version"]),
             },
-            "pet": {
-                "path": pet_path,
-                "version": _binary_version(pet_path, ["--version"]),
+            "pyrocq": {
+                "path": pyrocq_path,
+                "version": _binary_version(pyrocq_path, ["--version"]),
                 "pyrocq_importable": pyrocq_importable,
             },
         },
-        "pet": {"running": pet_running, "pid": pet_pid},
+        "pyrocq": {"running": pyrocq_running, "pid": pyrocq_pid},
         "warnings": warnings,
     }
 

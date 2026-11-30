@@ -1,11 +1,11 @@
 """Tests for the ``rocq_diag`` operational diagnostics tool.
 
-The tool exposes pet uptime, restart count, memory headroom (composing with
+The tool exposes pyrocq uptime, restart count, memory headroom (composing with
 the §1.3 memory watchdog), live state IDs, and a ring buffer of recent
 errors.  These tests exercise both the response schema and the wiring of
-each diagnostic counter at its source (``_ensure_pet`` for restarts,
-``_invalidate_pet`` for generation, watchdog for peak RSS, every error
-path in ``_run_with_pet`` for ``recent_errors``).
+each diagnostic counter at its source (``_ensure_pyrocq`` for restarts,
+``_invalidate_pyrocq`` for generation, watchdog for peak RSS, every error
+path in ``_run_with_pyrocq`` for ``recent_errors``).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import rocq_mcp.server as _server
 from rocq_mcp.server import (
     _build_diag_snapshot,
     _record_error,
-    _run_with_pet,
+    _run_with_pyrocq,
     rocq_diag,
 )
 from tests.conftest import (
@@ -27,7 +27,7 @@ from tests.conftest import (
     FakePsutilProcess as _FakePsutilProcess,
     add_mock_state,
     make_lifespan_state,
-    mock_pet as _mock_pet,
+    mock_pyrocq as _mock_pyrocq,
     patch_psutil_rss as _patch_psutil_rss,
 )
 
@@ -38,14 +38,14 @@ def _fresh_lifespan_state() -> dict:
 
 
 @pytest.fixture(autouse=True)
-def _reset_pet_state(monkeypatch):
-    """Reset pet semaphore + lock between tests."""
-    _server._pet_semaphore = None
+def _reset_pyrocq_state(monkeypatch):
+    """Reset pyrocq semaphore + lock between tests."""
+    _server._pyrocq_semaphore = None
     import threading
 
-    monkeypatch.setattr(_server, "_pet_lock", threading.Lock())
+    monkeypatch.setattr(_server, "_pyrocq_lock", threading.Lock())
     yield
-    _server._pet_semaphore = None
+    _server._pyrocq_semaphore = None
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,7 @@ class TestDiagSchema:
         assert set(snap.keys()) == {
             "success",
             "server_version",
-            "pet",
+            "pyrocq",
             "memory",
             "load_average",
             "live_states",
@@ -74,15 +74,15 @@ class TestDiagSchema:
             "recent_errors",
         }
         assert snap["success"] is True
-        assert set(snap["pet"].keys()) == {
+        assert set(snap["pyrocq"].keys()) == {
             "pid",
             "uptime_seconds",
             "restarts",
             "generation",
         }
         assert set(snap["memory"].keys()) == {
-            "pet_rss_mb",
-            "peak_pet_rss_mb",
+            "pyrocq_rss_mb",
+            "peak_pyrocq_rss_mb",
             "max_rss_mb_threshold",
             "sample_status",
         }
@@ -108,24 +108,24 @@ class TestDiagSchema:
         assert isinstance(snap["server_version"], str) and snap["server_version"]
 
     @pytest.mark.asyncio
-    async def test_diag_when_pet_not_running(self):
+    async def test_diag_when_pyrocq_not_running(self):
         ls = _fresh_lifespan_state()
         snap = _build_diag_snapshot(ls)
         assert snap["success"] is True
-        assert snap["pet"]["pid"] is None
-        assert snap["pet"]["uptime_seconds"] == 0.0
-        assert snap["pet"]["restarts"] == 0
-        assert snap["pet"]["generation"] == 0
-        assert snap["memory"]["pet_rss_mb"] is None
-        assert snap["memory"]["peak_pet_rss_mb"] == 0.0
-        assert snap["memory"]["sample_status"] == "no_pet"
+        assert snap["pyrocq"]["pid"] is None
+        assert snap["pyrocq"]["uptime_seconds"] == 0.0
+        assert snap["pyrocq"]["restarts"] == 0
+        assert snap["pyrocq"]["generation"] == 0
+        assert snap["memory"]["pyrocq_rss_mb"] is None
+        assert snap["memory"]["peak_pyrocq_rss_mb"] == 0.0
+        assert snap["memory"]["sample_status"] == "no_pyrocq"
         assert snap["live_states"] == []
         assert snap["live_states_total"] == 0
         assert snap["recent_errors"] == []
 
     @pytest.mark.asyncio
     async def test_max_rss_mb_threshold_reports_env_value(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 4242)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 4242)
         ls = _fresh_lifespan_state()
         snap = _build_diag_snapshot(ls)
         assert snap["memory"]["max_rss_mb_threshold"] == 4242.0
@@ -136,7 +136,7 @@ class TestDiagSchema:
         ctx = _MockContext(ls)
         snap = await rocq_diag(ctx=ctx)
         assert snap["success"] is True
-        assert snap["pet"]["pid"] is None
+        assert snap["pyrocq"]["pid"] is None
         assert "memory" in snap
 
     @pytest.mark.asyncio
@@ -147,32 +147,32 @@ class TestDiagSchema:
 
 
 # ---------------------------------------------------------------------------
-# Pet uptime / pid sampling
+# Pyrocq uptime / pid sampling
 # ---------------------------------------------------------------------------
 
 
 class TestDiagPetSampling:
     @pytest.mark.asyncio
-    async def test_pet_uptime_reflects_started_at(self, monkeypatch):
+    async def test_pyrocq_uptime_reflects_started_at(self, monkeypatch):
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = _mock_pet(pid=999)
-        ls["pet_started_at"] = time.time() - 5.0
+        ls["pyrocq_client"] = _mock_pyrocq(pid=999)
+        ls["pyrocq_started_at"] = time.time() - 5.0
         snap = _build_diag_snapshot(ls)
-        assert snap["pet"]["pid"] == 999
-        assert 4.0 <= snap["pet"]["uptime_seconds"] <= 7.0
+        assert snap["pyrocq"]["pid"] == 999
+        assert 4.0 <= snap["pyrocq"]["uptime_seconds"] <= 7.0
 
     @pytest.mark.asyncio
-    async def test_pet_rss_mb_live_sample(self, monkeypatch):
+    async def test_pyrocq_rss_mb_live_sample(self, monkeypatch):
         _patch_psutil_rss(monkeypatch, 256)
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = _mock_pet()
-        ls["pet_started_at"] = time.time()
+        ls["pyrocq_client"] = _mock_pyrocq()
+        ls["pyrocq_started_at"] = time.time()
         snap = _build_diag_snapshot(ls)
         # 256 MB sample (rss_bytes = 256 * 1024 * 1024 -> 256.0 MB exact)
-        assert snap["memory"]["pet_rss_mb"] == pytest.approx(256.0, rel=1e-3)
+        assert snap["memory"]["pyrocq_rss_mb"] == pytest.approx(256.0, rel=1e-3)
 
     @pytest.mark.asyncio
-    async def test_pet_rss_mb_handles_psutil_error(self, monkeypatch):
+    async def test_pyrocq_rss_mb_handles_psutil_error(self, monkeypatch):
         import psutil
 
         def _raise(pid):
@@ -180,10 +180,10 @@ class TestDiagPetSampling:
 
         monkeypatch.setattr(psutil, "Process", _raise)
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = _mock_pet()
-        ls["pet_started_at"] = time.time()
+        ls["pyrocq_client"] = _mock_pyrocq()
+        ls["pyrocq_started_at"] = time.time()
         snap = _build_diag_snapshot(ls)
-        assert snap["memory"]["pet_rss_mb"] is None
+        assert snap["memory"]["pyrocq_rss_mb"] is None
         assert snap["memory"]["sample_status"] == "psutil_error"
 
 
@@ -233,14 +233,14 @@ class TestLoadAverage:
 
 
 # ---------------------------------------------------------------------------
-# Wiring: pet.restarts (derived from total_spawns) + pet_generation
+# Wiring: pyrocq.restarts (derived from total_spawns) + pyrocq_generation
 # ---------------------------------------------------------------------------
 
 
 class TestRestartCounters:
-    """``_ensure_pet`` bumps ``total_spawns`` on every successful spawn;
-    ``pet.restarts`` is derived as ``max(0, total_spawns - 1)``.
-    ``_invalidate_pet`` bumps ``pet_generation`` every time."""
+    """``_ensure_pyrocq`` bumps ``total_spawns`` on every successful spawn;
+    ``pyrocq.restarts`` is derived as ``max(0, total_spawns - 1)``.
+    ``_invalidate_pyrocq`` bumps ``pyrocq_generation`` every time."""
 
     def test_first_spawn_does_not_count_as_restart(self, monkeypatch):
         """Bypass real Pyrocq: stub it out and verify counters update."""
@@ -250,7 +250,7 @@ class TestRestartCounters:
 
         class _StubPyrocq:
             def __init__(self, *a, **kw):
-                self._mock = _mock_pet(pid=42)
+                self._mock = _mock_pyrocq(pid=42)
                 self.process = self._mock.process
                 self._own_pgrp = False
                 spawned.append(self._mock)
@@ -270,91 +270,91 @@ class TestRestartCounters:
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         # First spawn: total_spawns goes 0 -> 1; restarts (derived) is 0.
-        _server._ensure_pet(ls)
+        _server._ensure_pyrocq(ls)
         assert ls["total_spawns"] == 1
-        assert _server._build_diag_snapshot(ls)["pet"]["restarts"] == 0
-        assert ls["pet_started_at"] is not None
-        first_started = ls["pet_started_at"]
+        assert _server._build_diag_snapshot(ls)["pyrocq"]["restarts"] == 0
+        assert ls["pyrocq_started_at"] is not None
+        first_started = ls["pyrocq_started_at"]
 
-        # Force a respawn: kill the previous pet so _pet_alive returns False.
-        ls["pet_client"].process.poll.return_value = 1
+        # Force a respawn: kill the previous pyrocq so _pyrocq_alive returns False.
+        ls["pyrocq_client"].process.poll.return_value = 1
         time.sleep(0.01)  # ensure timestamp difference
-        _server._ensure_pet(ls)
+        _server._ensure_pyrocq(ls)
         assert ls["total_spawns"] == 2
-        assert _server._build_diag_snapshot(ls)["pet"]["restarts"] == 1
-        assert ls["pet_started_at"] > first_started
+        assert _server._build_diag_snapshot(ls)["pyrocq"]["restarts"] == 1
+        assert ls["pyrocq_started_at"] > first_started
 
-        # Third call replaces a dead pet again.
-        ls["pet_client"].process.poll.return_value = 1
-        _server._ensure_pet(ls)
+        # Third call replaces a dead pyrocq again.
+        ls["pyrocq_client"].process.poll.return_value = 1
+        _server._ensure_pyrocq(ls)
         assert ls["total_spawns"] == 3
-        assert _server._build_diag_snapshot(ls)["pet"]["restarts"] == 2
+        assert _server._build_diag_snapshot(ls)["pyrocq"]["restarts"] == 2
 
-    def test_pet_generation_bumps_on_invalidate(self):
+    def test_pyrocq_generation_bumps_on_invalidate(self):
         ls = _fresh_lifespan_state()
-        assert ls["pet_generation"] == 0
-        _server._invalidate_pet(ls)
-        assert ls["pet_generation"] == 1
-        _server._invalidate_pet(ls)
-        assert ls["pet_generation"] == 2
+        assert ls["pyrocq_generation"] == 0
+        _server._invalidate_pyrocq(ls)
+        assert ls["pyrocq_generation"] == 1
+        _server._invalidate_pyrocq(ls)
+        assert ls["pyrocq_generation"] == 2
 
-    def test_invalidate_with_active_pet_kills_and_bumps(self, monkeypatch):
+    def test_invalidate_with_active_pyrocq_kills_and_bumps(self, monkeypatch):
         ls = _fresh_lifespan_state()
-        mock_pet = _mock_pet()
-        ls["pet_client"] = mock_pet
+        mock_pyrocq = _mock_pyrocq()
+        ls["pyrocq_client"] = mock_pyrocq
 
-        # Stub _kill_pet to avoid touching real process state.
+        # Stub _kill_pyrocq to avoid touching real process state.
         killed: list[MagicMock] = []
-        monkeypatch.setattr(_server, "_kill_pet", lambda p: killed.append(p))
+        monkeypatch.setattr(_server, "_kill_pyrocq", lambda p: killed.append(p))
         # Suppress the state-table invalidation hook (no-op for this test).
-        monkeypatch.setattr(_server, "_pet_invalidation_hooks", [])
+        monkeypatch.setattr(_server, "_pyrocq_invalidation_hooks", [])
 
-        _server._invalidate_pet(ls)
-        assert killed == [mock_pet]
-        assert ls["pet_client"] is None
-        assert ls["pet_generation"] == 1
+        _server._invalidate_pyrocq(ls)
+        assert killed == [mock_pyrocq]
+        assert ls["pyrocq_client"] is None
+        assert ls["pyrocq_generation"] == 1
 
 
 # ---------------------------------------------------------------------------
-# Wiring: peak_pet_rss_mb
+# Wiring: peak_pyrocq_rss_mb
 # ---------------------------------------------------------------------------
 
 
 class TestPeakRss:
     @pytest.mark.asyncio
     async def test_peak_rss_updated_by_watchdog(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 100_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 100_000)
         _patch_psutil_rss(monkeypatch, 256)
 
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
 
-        def fn(pet):
+        def fn(pyrocq):
             time.sleep(0.05)
             return {"success": True}
 
-        await _run_with_pet(fn, ls, "Op")
+        await _run_with_pyrocq(fn, ls, "Op")
         # Peak should reflect at least one sample of 256 MB.
-        assert ls["peak_pet_rss_mb"] >= 256.0
+        assert ls["peak_pyrocq_rss_mb"] >= 256.0
 
     @pytest.mark.asyncio
     async def test_peak_rss_monotonic(self, monkeypatch):
         ls = _fresh_lifespan_state()
-        ls["peak_pet_rss_mb"] = 500.0
-        # Subsequent diag snapshots reflect the stored peak even when pet
+        ls["peak_pyrocq_rss_mb"] = 500.0
+        # Subsequent diag snapshots reflect the stored peak even when pyrocq
         # is gone.
         snap = _build_diag_snapshot(ls)
-        assert snap["memory"]["peak_pet_rss_mb"] == 500.0
+        assert snap["memory"]["peak_pyrocq_rss_mb"] == 500.0
 
     def test_peak_rss_resets_on_respawn(self, monkeypatch):
-        """Peak from a dead pet must not poison the new pet's headroom."""
+        """Peak from a dead pyrocq must not poison the new pyrocq's headroom."""
         ls = _fresh_lifespan_state()
 
         class _StubPyrocq:
             def __init__(self, *a, **kw):
-                self._mock = _mock_pet(pid=42)
+                self._mock = _mock_pyrocq(pid=42)
                 self.process = self._mock.process
                 self._own_pgrp = False
 
@@ -373,13 +373,13 @@ class TestPeakRss:
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         # First spawn: peak is fresh (0.0); first spawn must NOT clobber it.
-        _server._ensure_pet(ls)
-        ls["peak_pet_rss_mb"] = 1234.0  # simulate a sample
+        _server._ensure_pyrocq(ls)
+        ls["peak_pyrocq_rss_mb"] = 1234.0  # simulate a sample
 
         # Force a respawn and verify the stale peak is reset.
-        ls["pet_client"].process.poll.return_value = 1
-        _server._ensure_pet(ls)
-        assert ls["peak_pet_rss_mb"] == 0.0
+        ls["pyrocq_client"].process.poll.return_value = 1
+        _server._ensure_pyrocq(ls)
+        assert ls["peak_pyrocq_rss_mb"] == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -390,25 +390,25 @@ class TestPeakRss:
 class TestRecentErrors:
     @pytest.mark.asyncio
     async def test_recent_errors_records_timeout(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
 
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        ls["pet_timeout"] = 0.05  # very short
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        ls["pyrocq_timeout"] = 0.05  # very short
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
         monkeypatch.setattr(
             _server,
-            "_invalidate_pet",
-            lambda lstate: lstate.update(pet_client=None),
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn_slow(pet):
+        def fn_slow(pyrocq):
             time.sleep(1.0)
             return {"success": True}
 
-        result = await _run_with_pet(fn_slow, ls, "SlowOp")
+        result = await _run_with_pyrocq(fn_slow, ls, "SlowOp")
         assert result["reason"] == "timeout"
         # Recorded in the buffer:
         assert len(ls["recent_errors"]) == 1
@@ -420,24 +420,24 @@ class TestRecentErrors:
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_memory_abort(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 100)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 100)
         _patch_psutil_rss(monkeypatch, 500)  # > 100
 
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
         monkeypatch.setattr(
             _server,
-            "_invalidate_pet",
-            lambda lstate: lstate.update(pet_client=None),
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn_long(pet):
+        def fn_long(pyrocq):
             time.sleep(0.2)
             return {"success": True}
 
-        result = await _run_with_pet(fn_long, ls, "MemOp")
+        result = await _run_with_pyrocq(fn_long, ls, "MemOp")
         assert result["reason"] == "memory_exhausted"
         assert len(ls["recent_errors"]) == 1
         e = ls["recent_errors"][0]
@@ -445,27 +445,27 @@ class TestRecentErrors:
         assert "RSS exceeded" in e["message"]
         assert e["reason"] == "memory_exhausted"
         # Peak RSS observed during this run is reflected in lifespan state.
-        assert ls["peak_pet_rss_mb"] >= 500.0
+        assert ls["peak_pyrocq_rss_mb"] >= 500.0
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_lock_contention(self, monkeypatch):
         """A held lock surfaces ``lock_contended`` and is recorded."""
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
 
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        # _run_with_pet uses lock_timeout = pet_timeout * 0.8 for the lock
-        # acquire and pet_timeout for the outer wait_for.  The lock acquire
+        ls["pyrocq_client"] = mock_pyrocq
+        # _run_with_pyrocq uses lock_timeout = pyrocq_timeout * 0.8 for the lock
+        # acquire and pyrocq_timeout for the outer wait_for.  The lock acquire
         # must time out (-> lock_contended) *before* wait_for fires (-> timeout),
         # so the margin between them must comfortably exceed CI thread-scheduling
         # jitter.  1.0s gives a 0.2s margin; the old 0.1s left only 0.02s and
         # flaked on loaded CI (reported as "timeout" instead of "lock_contended").
-        ls["pet_timeout"] = 1.0
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_timeout"] = 1.0
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
 
-        # Hold the pet lock from another thread so the worker times out
+        # Hold the pyrocq lock from another thread so the worker times out
         # acquiring it.  The hog holds until released in the finally below;
         # the generous wait caps are just safety nets against a hung test.
         import threading
@@ -474,7 +474,7 @@ class TestRecentErrors:
         release = threading.Event()
 
         def _hog():
-            with _server._pet_lock:
+            with _server._pyrocq_lock:
                 held.set()
                 release.wait(timeout=10.0)
 
@@ -483,7 +483,7 @@ class TestRecentErrors:
         assert held.wait(timeout=10.0), "hog thread failed to acquire the lock"
 
         try:
-            result = await _run_with_pet(lambda pet: None, ls, "LockedOp")
+            result = await _run_with_pyrocq(lambda pyrocq: None, ls, "LockedOp")
         finally:
             release.set()
             t.join(timeout=10.0)
@@ -503,21 +503,21 @@ class TestRecentErrors:
         except ImportError:
             pytest.skip("pyrocq not installed")
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
 
-        mock_pet = _mock_pet(alive=True)
+        mock_pyrocq = _mock_pyrocq(alive=True)
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
 
-        def fn_raises(pet):
+        def fn_raises(pyrocq):
             raise RocqError(1, "Tactic failed")
 
-        result = await _run_with_pet(fn_raises, ls, "PetOp")
+        result = await _run_with_pyrocq(fn_raises, ls, "PyrocqOp")
         assert result["success"] is False
         assert any(
-            e["tool"] == "PetOp"
+            e["tool"] == "PyrocqOp"
             and "Tactic failed" in e["message"]
             and e["reason"] == "crashed"
             for e in ls["recent_errors"]
@@ -576,7 +576,7 @@ class TestValidationErrorsRecorded:
     """The validation paths in ``interactive.py`` (forbidden commands,
     missing files, invalid identifiers, ...) push to ``recent_errors``
     so the diag tool reports a complete failure history, not just the
-    pet-level crashes."""
+    pyrocq-level crashes."""
 
     @pytest.mark.asyncio
     async def test_run_query_forbidden_command_recorded(self):
@@ -705,49 +705,49 @@ class TestLiveStates:
 
 
 # ---------------------------------------------------------------------------
-# Crash-path coverage: BrokenPipeError, FileNotFoundError, OSError, dead pet
+# Crash-path coverage: BrokenPipeError, FileNotFoundError, OSError, dead pyrocq
 # ---------------------------------------------------------------------------
 
 
 class TestRecentErrorsCrashPaths:
-    """Each pet-level failure path in ``_run_with_pet`` records into
+    """Each pyrocq-level failure path in ``_run_with_pyrocq`` records into
     ``recent_errors`` with a canonical ``reason``."""
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_broken_pipe(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
         monkeypatch.setattr(
             _server,
-            "_invalidate_pet",
-            lambda lstate: lstate.update(pet_client=None),
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn_pipe(pet):
+        def fn_pipe(pyrocq):
             raise BrokenPipeError("pipe broken")
 
-        result = await _run_with_pet(fn_pipe, ls, "BrokenPipeOp")
+        result = await _run_with_pyrocq(fn_pipe, ls, "BrokenPipeOp")
         assert result["success"] is False
         assert ls["recent_errors"][-1]["reason"] == "crashed"
         assert ls["recent_errors"][-1]["tool"] == "BrokenPipeOp"
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_file_not_found(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
 
-        def fn_fnf(pet):
-            raise FileNotFoundError("pet binary missing")
+        def fn_fnf(pyrocq):
+            raise FileNotFoundError("pyrocq binary missing")
 
-        result = await _run_with_pet(fn_fnf, ls, "FNFOp")
+        result = await _run_with_pyrocq(fn_fnf, ls, "FNFOp")
         assert result["success"] is False
         assert result["reason"] == "unavailable"
         assert ls["recent_errors"][-1]["reason"] == "unavailable"
@@ -755,49 +755,49 @@ class TestRecentErrorsCrashPaths:
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_oserror(self, monkeypatch):
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
-        mock_pet = _mock_pet()
+        mock_pyrocq = _mock_pyrocq()
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
 
-        def fn_oserr(pet):
+        def fn_oserr(pyrocq):
             raise OSError("disk full")
 
-        result = await _run_with_pet(fn_oserr, ls, "OSErrOp")
+        result = await _run_with_pyrocq(fn_oserr, ls, "OSErrOp")
         assert result["success"] is False
         assert ls["recent_errors"][-1]["reason"] == "crashed"
         assert ls["recent_errors"][-1]["tool"] == "OSErrOp"
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_dead_petanque_error(self, monkeypatch):
-        """When pet has died (poll() != None) and RocqError fires,
-        ``reason="crashed"`` is recorded and ``pet_restarted: True``."""
+        """When pyrocq has died (poll() != None) and RocqError fires,
+        ``reason="crashed"`` is recorded and ``pyrocq_restarted: True``."""
         try:
             from pyrocq import RocqError
         except ImportError:
             pytest.skip("pyrocq not installed")
 
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
-        mock_pet = _mock_pet(alive=False)  # poll() returns 1 -> dead
+        mock_pyrocq = _mock_pyrocq(alive=False)  # poll() returns 1 -> dead
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = mock_pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
+        ls["pyrocq_client"] = mock_pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: mock_pyrocq)
         monkeypatch.setattr(
             _server,
-            "_invalidate_pet",
-            lambda lstate: lstate.update(pet_client=None),
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn_petanque(pet):
-            raise RocqError(99, "pet died mid-call")
+        def fn_petanque(pyrocq):
+            raise RocqError(99, "pyrocq died mid-call")
 
-        result = await _run_with_pet(fn_petanque, ls, "DeadPetOp")
+        result = await _run_with_pyrocq(fn_petanque, ls, "DeadPetOp")
         assert result["success"] is False
         assert result["reason"] == "crashed"
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
         e = ls["recent_errors"][-1]
         assert e["reason"] == "crashed"
         assert e["tool"] == "DeadPetOp"
@@ -807,12 +807,12 @@ class TestRecentErrorsCrashPaths:
         """ImportError on pyrocq -> ``reason="unavailable"`` recorded."""
         import sys
 
-        # Force ``from pyrocq import RocqError`` inside _run_with_pet
+        # Force ``from pyrocq import RocqError`` inside _run_with_pyrocq
         # to raise ImportError.
         monkeypatch.setitem(sys.modules, "pyrocq", None)
 
         ls = _fresh_lifespan_state()
-        result = await _run_with_pet(lambda pet: None, ls, "ImportErrOp")
+        result = await _run_with_pyrocq(lambda pyrocq: None, ls, "ImportErrOp")
         assert result["success"] is False
         assert result["reason"] == "unavailable"
         assert ls["recent_errors"][-1]["reason"] == "unavailable"
@@ -820,7 +820,7 @@ class TestRecentErrorsCrashPaths:
 
 
 # ---------------------------------------------------------------------------
-# total_spawns / peak_pet_rss_mb invariants
+# total_spawns / peak_pyrocq_rss_mb invariants
 # ---------------------------------------------------------------------------
 
 
@@ -829,7 +829,7 @@ class TestSpawnInvariants:
         """If Pyrocq() raises, total_spawns must stay 0 and peak must
         not be zeroed (no successful spawn happened)."""
         ls = _fresh_lifespan_state()
-        ls["peak_pet_rss_mb"] = 123.0  # baseline before any spawn
+        ls["peak_pyrocq_rss_mb"] = 123.0  # baseline before any spawn
 
         class _ExplodingPyrocq:
             def __init__(self, *a, **kw):
@@ -847,11 +847,11 @@ class TestSpawnInvariants:
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         with pytest.raises(RuntimeError):
-            _server._ensure_pet(ls)
+            _server._ensure_pyrocq(ls)
 
         # No successful spawn: counter stays at 0, peak preserved.
         assert ls["total_spawns"] == 0
-        assert ls["peak_pet_rss_mb"] == 123.0
+        assert ls["peak_pyrocq_rss_mb"] == 123.0
 
 
 # ---------------------------------------------------------------------------
@@ -891,7 +891,7 @@ class TestExtraValidationRecording:
         """
         ls = _fresh_lifespan_state()
         expected = [
-            # Pet-side (set by _run_with_pet)
+            # Pyrocq-side (set by _run_with_pyrocq)
             "timeout",
             "crashed",
             "memory_exhausted",
@@ -945,24 +945,24 @@ class TestExtraValidationRecording:
 
 
 # ---------------------------------------------------------------------------
-# pet_rss sample_status branches (no_pet vs psutil_error)
+# pyrocq_rss sample_status branches (no_pyrocq vs psutil_error)
 # ---------------------------------------------------------------------------
 
 
 class TestPetRssSampleStatus:
     @pytest.mark.asyncio
-    async def test_pet_rss_sample_status_no_pet(self):
+    async def test_pyrocq_rss_sample_status_no_pyrocq(self):
         ls = _fresh_lifespan_state()
-        # No pet_client at all.
-        rss, status = _server._sample_pet_rss_mb(ls)
+        # No pyrocq_client at all.
+        rss, status = _server._sample_pyrocq_rss_mb(ls)
         assert rss is None
-        assert status == "no_pet"
+        assert status == "no_pyrocq"
         snap = _build_diag_snapshot(ls)
-        assert snap["memory"]["pet_rss_mb"] is None
-        assert snap["memory"]["sample_status"] == "no_pet"
+        assert snap["memory"]["pyrocq_rss_mb"] is None
+        assert snap["memory"]["sample_status"] == "no_pyrocq"
 
     @pytest.mark.asyncio
-    async def test_pet_rss_sample_status_psutil_error(self, monkeypatch):
+    async def test_pyrocq_rss_sample_status_psutil_error(self, monkeypatch):
         import psutil
 
         def _raise(pid):
@@ -970,10 +970,10 @@ class TestPetRssSampleStatus:
 
         monkeypatch.setattr(psutil, "Process", _raise)
         ls = _fresh_lifespan_state()
-        ls["pet_client"] = _mock_pet()
-        rss, status = _server._sample_pet_rss_mb(ls)
+        ls["pyrocq_client"] = _mock_pyrocq()
+        rss, status = _server._sample_pyrocq_rss_mb(ls)
         assert rss is None
         assert status == "psutil_error"
         snap = _build_diag_snapshot(ls)
-        assert snap["memory"]["pet_rss_mb"] is None
+        assert snap["memory"]["pyrocq_rss_mb"] is None
         assert snap["memory"]["sample_status"] == "psutil_error"

@@ -277,7 +277,7 @@ class TestCompileFileErrorStateCapture:
 
         async def _mock_cps(**kwargs):
             captured.update(kwargs)
-            return {"success": False, "error": "boom", "pet_restarted": True}
+            return {"success": False, "error": "boom", "pyrocq_restarted": True}
 
         monkeypatch.setattr(_interactive, "capture_position_state", _mock_cps)
 
@@ -377,7 +377,7 @@ class TestRocqCompileFileWrapper:
             mock_run_compile_file_with_state,
         )
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = asyncio.run(
             rocq_compile_file(
@@ -550,7 +550,7 @@ class TestKeepVo:
             mock_run_compile_file_with_state,
         )
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = asyncio.run(
             rocq_compile_file(
@@ -1004,7 +1004,7 @@ class TestTiming:
         monkeypatch.setattr(_server, "_validate_workspace", lambda ws: None)
         monkeypatch.setattr(_server, "run_compile_file_with_state", mock_rcfws)
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
         result = asyncio.run(
             rocq_compile_file(
                 file="proof.v",
@@ -1167,7 +1167,7 @@ class TestVosMode:
             mock_run_compile_file_with_state,
         )
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         result = asyncio.run(
             rocq_compile_file(

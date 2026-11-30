@@ -1,8 +1,8 @@
 """End-to-end integration tests.
 
 TestCompileVerifyWorkflow: compile then verify (require rocq c)
-TestSharedDefsVerifyWorkflow: Phase 2 shared-defs verify (require rocq c + pet)
-TestQueryStepWorkflow: query then start+check (require pet)
+TestSharedDefsVerifyWorkflow: Phase 2 shared-defs verify (require rocq c + pyrocq)
+TestQueryStepWorkflow: query then start+check (require pyrocq)
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import COMPILER_AVAILABLE, PET_AVAILABLE, _MockContext
+from tests.conftest import COMPILER_AVAILABLE, PYROCQ_AVAILABLE, _MockContext
 
 
 def _call_rocq_compile(**kwargs):
@@ -321,24 +321,28 @@ class TestCompileVerifyWorkflow:
 
 
 # =========================================================================
-# Shared-defs (Phase 2) verify workflow (require rocq c + pet)
+# Shared-defs (Phase 2) verify workflow (require rocq c + pyrocq)
 # =========================================================================
 
 
 @pytest.mark.skipif(
-    not (COMPILER_AVAILABLE and PET_AVAILABLE),
-    reason="rocq c and pet required for compile error state capture",
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required for compile error state capture",
 )
 class TestCompileErrorStateWorkflow:
     """End-to-end: compile errors should include the current proof state."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
-        state = {"pet_client": None, "pet_timeout": 30.0, "current_workspace": None}
+        state = {
+            "pyrocq_client": None,
+            "pyrocq_timeout": 30.0,
+            "current_workspace": None,
+        }
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     async def test_compile_includes_error_state(self, lifespan_state, workspace):
         """rocq_compile attaches a recoverable state with status ``ok``."""
@@ -415,7 +419,7 @@ class TestCompileErrorStateWorkflow:
     ):
         """A bad ``Definition`` outside any proof yields a non-actionable status.
 
-        Pet/Rocq may either return cleanly with no open goals
+        Pyrocq/Rocq may either return cleanly with no open goals
         (``outside_proof``) or raise (``crashed``); both are non-``"ok"``.
         Either way, no ``state_id`` should leak and the original
         ``Use rocq_start(...)`` guidance must be preserved.
@@ -516,19 +520,19 @@ class TestCompileErrorStateWorkflow:
 
 
 @pytest.mark.skipif(
-    not (COMPILER_AVAILABLE and PET_AVAILABLE),
-    reason="rocq c and pet required for Phase 2 verification",
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required for Phase 2 verification",
 )
 class TestSharedDefsVerifyWorkflow:
     """End-to-end: Phase 2 shared-defs verification via pyrocq toc."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
-        state = {"pet_client": None, "pet_timeout": 30.0}
+        state = {"pyrocq_client": None, "pyrocq_timeout": 30.0}
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     async def test_phase2_verify_with_inductive(self, lifespan_state, workspace):
         """Inductive type in problem triggers Phase 2 and succeeds."""
@@ -675,11 +679,11 @@ class TestSharedDefsVerifyWorkflow:
 
 
 # =========================================================================
-# Query -> Start+Check workflow (require pet)
+# Query -> Start+Check workflow (require pyrocq)
 # =========================================================================
 
 
-@pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestQueryStepWorkflow:
     """End-to-end: query to search, then start+check to prove a theorem."""
 
@@ -693,13 +697,13 @@ class TestQueryStepWorkflow:
 
     @staticmethod
     def _make_state(timeout: float = 30.0) -> dict:
-        return {"pet_client": None, "pet_timeout": timeout}
+        return {"pyrocq_client": None, "pyrocq_timeout": timeout}
 
     @pytest.mark.asyncio
     async def test_query_then_step(self, workspace):
         """Use query to find a lemma, then start+check to prove a theorem."""
         from rocq_mcp.interactive import run_query, run_start, run_check
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = self._make_state()
         try:
@@ -750,23 +754,23 @@ class TestQueryStepWorkflow:
             assert r3["success"] is True
             assert r3["proof_finished"] is True
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
-    async def test_pet_respawns_after_kill(self, workspace):
-        """Kill pet via timeout, verify next query call respawns it."""
+    async def test_pyrocq_respawns_after_kill(self, workspace):
+        """Kill pyrocq via timeout, verify next query call respawns it."""
         from rocq_mcp.interactive import run_start, run_check, run_query
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         vfile = workspace / "respawn_test.v"
         # Define the looping tactic but use a non-diverging proof body.
-        # coq-lsp processes the full file during pet.start(), so the file
+        # coq-lsp processes the full file during pyrocq.start(), so the file
         # itself must not diverge. The loop is tested via run_check.
         vfile.write_text(
             "Ltac loop := idtac; loop.\n" "Theorem t : True. Proof. exact I. Qed.\n"
         )
 
-        # Use a normal timeout for start (pet compilation takes time),
+        # Use a normal timeout for start (pyrocq compilation takes time),
         # then pass a short timeout to run_check for the looping tactic.
         state = self._make_state(timeout=30.0)
         try:
@@ -779,7 +783,7 @@ class TestQueryStepWorkflow:
             assert r0["success"] is True
             start_id = r0["state_id"]
 
-            # Trigger timeout via looping tactic -- kills pet
+            # Trigger timeout via looping tactic -- kills pyrocq
             r1 = await run_check(
                 body="loop.",
                 timeout=1.0,
@@ -791,13 +795,13 @@ class TestQueryStepWorkflow:
             assert (
                 "timed out" in err_lower
                 or "timeout" in err_lower
-                or r1.get("pet_restarted") is True
+                or r1.get("pyrocq_restarted") is True
             )
 
             # Increase timeout for recovery
-            state["pet_timeout"] = 30.0
+            state["pyrocq_timeout"] = 30.0
 
-            # Query should respawn pet and work
+            # Query should respawn pyrocq and work
             qr = await run_query(
                 command="Check Nat.add.",
                 preamble="",
@@ -807,7 +811,7 @@ class TestQueryStepWorkflow:
             assert qr["success"] is True
             assert "nat" in qr["output"].lower()
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
 
 # =========================================================================

@@ -11,12 +11,12 @@ import rocq_mcp.server as _server
 from rocq_mcp.interactive import (
     _is_timeout_eligible,
     _compute_hard_timeout,
-    _PET_TIMEOUT_GRACE,
+    _PYROCQ_TIMEOUT_GRACE,
 )
-from rocq_mcp.server import _run_with_pet
+from rocq_mcp.server import _run_with_pyrocq
 from tests.conftest import (
     make_lifespan_state,
-    mock_pet as _mock_pet,
+    mock_pyrocq as _mock_pyrocq,
     patch_psutil_rss as _patch_psutil_rss,
 )
 
@@ -87,13 +87,13 @@ class TestComputeHardTimeout:
     """Test hard timeout computation."""
 
     def test_default_grace(self):
-        assert _compute_hard_timeout(30.0) == 30.0 + _PET_TIMEOUT_GRACE
+        assert _compute_hard_timeout(30.0) == 30.0 + _PYROCQ_TIMEOUT_GRACE
 
     def test_small_timeout(self):
-        assert _compute_hard_timeout(1.0) == 1.0 + _PET_TIMEOUT_GRACE
+        assert _compute_hard_timeout(1.0) == 1.0 + _PYROCQ_TIMEOUT_GRACE
 
     def test_zero(self):
-        assert _compute_hard_timeout(0.0) == _PET_TIMEOUT_GRACE
+        assert _compute_hard_timeout(0.0) == _PYROCQ_TIMEOUT_GRACE
 
 
 # ---------------------------------------------------------------------------
@@ -102,15 +102,15 @@ class TestComputeHardTimeout:
 
 
 class TestTimeoutErrorHint:
-    """The pet timeout error string must include an actionable retry hint
+    """The pyrocq timeout error string must include an actionable retry hint
     that names the per-call ``timeout=`` arg and the env-var cap."""
 
     @pytest.fixture(autouse=True)
-    def _reset_pet_state(self, monkeypatch):
-        _server._pet_semaphore = None
-        monkeypatch.setattr(_server, "_pet_lock", threading.Lock())
+    def _reset_pyrocq_state(self, monkeypatch):
+        _server._pyrocq_semaphore = None
+        monkeypatch.setattr(_server, "_pyrocq_lock", threading.Lock())
         yield
-        _server._pet_semaphore = None
+        _server._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
     def _fast_watchdog(self, monkeypatch):
@@ -118,34 +118,34 @@ class TestTimeoutErrorHint:
 
     @pytest.mark.asyncio
     async def test_timeout_error_includes_retry_hint(self, monkeypatch):
-        """When _run_with_pet times out, the error string includes
+        """When _run_with_pyrocq times out, the error string includes
         ``Retry with`` so agents see the actionable knob name."""
-        monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
 
-        pet = _mock_pet()
-        ls = make_lifespan_state(pet_timeout=0.05, full=True)
-        ls["pet_client"] = pet
-        monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: pet)
+        pyrocq = _mock_pyrocq()
+        ls = make_lifespan_state(pyrocq_timeout=0.05, full=True)
+        ls["pyrocq_client"] = pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: pyrocq)
         monkeypatch.setattr(
             _server,
-            "_invalidate_pet",
-            lambda lstate: lstate.update(pet_client=None),
+            "_invalidate_pyrocq",
+            lambda lstate: lstate.update(pyrocq_client=None),
         )
 
         def fn_slow(p):
             time.sleep(1.0)
             return {"success": True}
 
-        result = await _run_with_pet(fn_slow, ls, "rocq_check")
+        result = await _run_with_pyrocq(fn_slow, ls, "rocq_check")
         # Envelope contract:
         assert result["success"] is False
         assert isinstance(result.get("error"), str)
         assert result["reason"] == "timeout"
-        assert result["pet_restarted"] is True
+        assert result["pyrocq_restarted"] is True
         # Actionable hint substrings (load-bearing pieces, not the
         # illustrative timeout value):
         assert "Retry with" in result["error"]
         assert "rocq_check(..., timeout=" in result["error"]
-        assert "ROCQ_PET_TIMEOUT" in result["error"]
+        assert "ROCQ_PYROCQ_TIMEOUT" in result["error"]
         assert "ROCQ_QUERY_TIMEOUT_CAP" in result["error"]

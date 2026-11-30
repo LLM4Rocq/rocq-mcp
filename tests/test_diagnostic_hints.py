@@ -47,7 +47,7 @@ def test_diagnostic_hint_for_missing_load_path():
 
 def test_diagnostic_hint_for_coq_version_mismatch():
     """``makes inconsistent assumptions over library Coq.Init.Prelude``
-    is the canonical signature of a Coq version mismatch: pet's rocq c
+    is the canonical signature of a Coq version mismatch: pyrocq's rocq c
     is from a different opam switch than the one that produced the
     workspace ``.vo`` files.  The hint should call this out by name.
     """

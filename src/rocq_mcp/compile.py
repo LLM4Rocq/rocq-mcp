@@ -3,7 +3,7 @@
 This module contains the implementation of all tools that use the rocq c
 binary directly (no pyrocq dependency for core operation).  The
 ``_extract_problem_structure`` helper used by Phase 2 verification is
-the one exception — it uses pyrocq via ``_run_with_pet``.
+the one exception — it uses pyrocq via ``_run_with_pyrocq``.
 """
 
 from __future__ import annotations
@@ -1256,8 +1256,8 @@ def _toc_result_to_problem_structure(
     before the first definition or theorem).  Returns ``None`` if the
     toc result is empty.
 
-    Pure (no pet, no I/O) so it can be unit-tested in isolation and
-    runs *outside* the pet lock.
+    Pure (no pyrocq, no I/O) so it can be unit-tested in isolation and
+    runs *outside* the pyrocq lock.
     """
     if not toc_result:
         return None
@@ -1345,28 +1345,28 @@ async def _extract_problem_structure(
 ) -> ProblemStructure | dict[str, Any] | None:
     """Extract the structure of a problem statement using pyrocq toc.
 
-    Writes the problem_statement to a temp file, runs toc under the pet
+    Writes the problem_statement to a temp file, runs toc under the pyrocq
     lock, releases the lock, then transforms the toc result into a
     ``ProblemStructure``.  The transformation is pure
     (:func:`_toc_result_to_problem_structure`) and runs outside the
-    lock, keeping pet contention bounded.
+    lock, keeping pyrocq contention bounded.
 
     Three-way return:
 
     - ``ProblemStructure`` on success.
-    - A failure dict (carrying ``pet_restarted: True`` when relevant)
-      when pet died or memory was exhausted during toc.  The caller
+    - A failure dict (carrying ``pyrocq_restarted: True`` when relevant)
+      when pyrocq died or memory was exhausted during toc.  The caller
       must propagate this dict back to the agent rather than falling
-      through to Phase 3 — otherwise the ``pet_restarted`` signal is
+      through to Phase 3 — otherwise the ``pyrocq_restarted`` signal is
       swallowed and the agent never learns to call ``rocq_diag``.
-    - ``None`` when pet is unavailable or toc returned no data — Phase
+    - ``None`` when pyrocq is unavailable or toc returned no data — Phase
       3 fallback applies.
     """
     _temp_files: list[str] = []
 
-    def _do_toc(pet: Any) -> Any:
+    def _do_toc(pyrocq: Any) -> Any:
         ws = str(Path(workspace).resolve())
-        _server._set_workspace_if_needed(pet, workspace, lifespan_state)
+        _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
         with tempfile.NamedTemporaryFile(
             suffix=".v", mode="w", delete=False, dir=ws
         ) as f:
@@ -1379,7 +1379,7 @@ async def _extract_problem_structure(
         except ImportError:
             RocqError = Exception  # type: ignore[assignment,misc]
         try:
-            return pet.toc(tmp_path)
+            return pyrocq.toc(tmp_path)
         except (RocqError, OSError):
             return None
         finally:
@@ -1389,18 +1389,18 @@ async def _extract_problem_structure(
         for p in _temp_files:
             _server._cleanup_compiler_artifacts(p)
 
-    toc_result = await _server._run_with_pet(
+    toc_result = await _server._run_with_pyrocq(
         _do_toc,
         lifespan_state,
         "rocq_verify",
         on_timeout=_on_timeout,
     )
 
-    # Distinguish three outcomes: pet-restart (must surface), other
-    # pet-side failure (Phase 3 fallback is fine), and "toc returned
+    # Distinguish three outcomes: pyrocq-restart (must surface), other
+    # pyrocq-side failure (Phase 3 fallback is fine), and "toc returned
     # nothing" (also Phase 3).
     if isinstance(toc_result, dict):
-        if toc_result.get("pet_restarted"):
+        if toc_result.get("pyrocq_restarted"):
             return toc_result
         return None
     if toc_result is None:
@@ -1695,7 +1695,7 @@ async def _run_phase2_shared_defs(
         problem_statement, workspace, lifespan_state
     )
 
-    # Pet died during toc — surface pet_restarted to the caller instead
+    # Pyrocq died during toc — surface pyrocq_restarted to the caller instead
     # of silently falling through to Phase 3.  Without this the
     # rocq_diag breadcrumb on the wrapper docstring is unreachable
     # through the Phase 2 path.

@@ -955,7 +955,7 @@ wheels = [
 [[package]]
 name = "pyrocq"
 version = "0.1.0"
-source = { git = "https://github.com/LLM4Rocq/pyrocq?rev=5f6979406e11f543002a7eac8786997dc1dfeec8#5f6979406e11f543002a7eac8786997dc1dfeec8" }
+source = { git = "https://github.com/LLM4Rocq/pyrocq?rev=a4f14c707fcc043a02b8882e3c9680f8f66c354a#a4f14c707fcc043a02b8882e3c9680f8f66c354a" }
 
 [[package]]
 name = "pytest"
@@ -1183,7 +1183,7 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'", specifier = ">=24.0" },
     { name = "fastmcp", specifier = ">=3.1.0" },
     { name = "psutil", specifier = ">=5.9" },
-    { name = "pyrocq", git = "https://github.com/LLM4Rocq/pyrocq?rev=5f6979406e11f543002a7eac8786997dc1dfeec8" },
+    { name = "pyrocq", git = "https://github.com/LLM4Rocq/pyrocq?rev=a4f14c707fcc043a02b8882e3c9680f8f66c354a" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.25" },
 ]

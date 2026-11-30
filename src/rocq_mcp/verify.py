@@ -80,7 +80,7 @@ class ProblemStructure:
     full_source: str  # Original complete source
 
 
-# Detail strings from coq-lsp toc that should be shared outside Module M
+# Detail strings from the toc (pyrocq-server's vocabulary, kept by pyrocq) that should be shared outside Module M
 _SHARED_DEF_DETAILS: set[str] = {
     "Inductive",
     "CoInductive",
@@ -114,7 +114,7 @@ _NOTATION_DETAILS: set[str] = {
 
 
 def classify_toc_detail(detail: str) -> DefCategory:
-    """Classify a coq-lsp toc detail string into a DefCategory."""
+    """Classify a toc detail string into a DefCategory."""
     if detail in _SHARED_DEF_DETAILS:
         return DefCategory.SHARED_DEF
     if detail in _THEOREM_DETAILS:

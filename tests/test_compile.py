@@ -23,7 +23,7 @@ from tests.conftest import (
     _patch_compile_error,
     make_lifespan_state,
 )
-from rocq_mcp.server import _PYTANQUE_NOT_INSTALLED_HINT, rocq_compile
+from rocq_mcp.server import _PYROCQ_NOT_INSTALLED_HINT, rocq_compile
 
 pytestmark = pytest.mark.skipif(not COMPILER_AVAILABLE, reason="rocq c not available")
 
@@ -527,7 +527,7 @@ class TestStateCaptureStatus:
                 # to live here verbatim and quietly survived two fixes).
                 {
                     "success": False,
-                    "error": _PYTANQUE_NOT_INSTALLED_HINT,
+                    "error": _PYROCQ_NOT_INSTALLED_HINT,
                     "reason": "unavailable",
                 },
                 "unavailable",

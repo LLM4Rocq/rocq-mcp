@@ -93,8 +93,8 @@ if _timeout_config_msg:
 # which surface this string in the ``error`` field of their {success:false,
 # reason:"unavailable"} envelope.  Centralized so future copy churn cannot
 # resurrect a phantom ``pip install 'rocq-mcp[interactive]'`` recipe (no
-# ``[interactive]`` extra exists; petanque ships with coq-lsp).
-_PYTANQUE_NOT_INSTALLED_HINT = (
+# ``[interactive]`` extra exists; the client ships with pyrocq).
+_PYROCQ_NOT_INSTALLED_HINT = (
     "pyrocq is not installed. The interactive tools need the pyrocq Python "
     "client and the matching `pyrocq-server` binary (opam package pyrocq, "
     "built against the same Rocq as `rocq c`) — see "
@@ -454,7 +454,7 @@ def _workspace_has_project_marker(ws: Path) -> bool:
 # marker — the user likely passed an ancestor of the project root, and
 # _parse_project_flags will fall through to synthetic ["-Q", ws, "Test"]
 # flags that don't carry the project's library aliases.  Surfaced to
-# agents so they have an actionable hint instead of opaque coq-lsp
+# agents so they have an actionable hint instead of opaque pyrocq-server
 # "not found" errors.
 _WORKSPACE_NO_MARKER_WARNING = (
     "No _RocqProject / _CoqProject / dune-project found in workspace '{ws}'. "
@@ -481,8 +481,8 @@ def _maybe_workspace_warning(
       we fell back to ``ROCQ_WORKSPACE``, which itself has no marker).
 
     Stays quiet for the markerless-by-design case: tools that don't
-    take ``file=`` (e.g. ``rocq_compile`` with source-string, default
-    ``rocq_notations``) running against a markerless ``ROCQ_WORKSPACE``
+    take ``file=`` (e.g. ``rocq_compile`` with a source string) running
+    against a markerless ``ROCQ_WORKSPACE``
     — that's a legitimate one-off / scratch workflow, not a config bug.
     """
     if _workspace_has_project_marker(Path(workspace)):
@@ -635,7 +635,7 @@ def _maybe_vo_rebuild_warning(
 # ---------------------------------------------------------------------------
 # Per-workspace ".vo epoch" — read-side companion to _maybe_vo_rebuild_warning.
 # A held state_id freezes the Coq environment at creation, including any
-# dependency .vo already loaded by Fleche; a later rebuild of that .vo does not
+# dependency .vo already loaded by pyrocq-server; a later rebuild of that .vo does not
 # invalidate it, so ``proof_finished`` can diverge from a clean compile.  We
 # bump a monotonic per-workspace counter whenever a compile through this server
 # rewrites a .vo, stamp each state with the epoch at session start, and flag
@@ -836,7 +836,7 @@ def _parse_dune_args(
 
     Returns ``(compiler_flags, rocqproject_lines)`` -- the first is what
     we hand to ``rocq c``; the second is what we write to ``_RocqProject``
-    so coq-lsp picks up the same load paths.
+    so pyrocq-server picks up the same load paths.
 
     Dedup keys: ``(-Q|-R, dir, name)`` / ``(-I, dir)`` / ``(-w, spec)`` /
     ``(-noinit,)``.  Required because running ``dune {coq,rocq} top`` against
@@ -894,7 +894,7 @@ def _parse_dune_flags(ws: Path) -> list[str] | None:
     silently broken.
 
     On success, writes a ``_RocqProject`` file in *ws* so that both
-    rocq c and coq-lsp (interactive tools) use the correct load paths.
+    rocq c and pyrocq-server (interactive tools) use the correct load paths.
     Existing user-created ``_RocqProject`` or ``_CoqProject`` files
     are never overwritten.  The generated file stays in the workspace
     and should be added to ``.gitignore``.
@@ -934,7 +934,7 @@ def _parse_dune_flags(ws: Path) -> list[str] | None:
     if not flags:
         return None
 
-    # Write _RocqProject in ws so coq-lsp also picks up the load paths.
+    # Write _RocqProject in ws so pyrocq-server also picks up the load paths.
     if not (ws / "_RocqProject").is_file() and not (ws / "_CoqProject").is_file():
         try:
             (ws / "_RocqProject").write_text(_DUNE_HEADER + "\n".join(lines) + "\n")
@@ -1068,7 +1068,7 @@ def _ensure_pyrocq(lifespan_state: dict[str, Any]) -> Any:
     try:
         from pyrocq import Pyrocq
     except ImportError:
-        raise ImportError(_PYTANQUE_NOT_INSTALLED_HINT)
+        raise ImportError(_PYROCQ_NOT_INSTALLED_HINT)
 
     pyrocq = lifespan_state.get("pyrocq_client")
     if pyrocq is None or not _pyrocq_alive(pyrocq):
@@ -1120,7 +1120,7 @@ def _kill_pyrocq(pyrocq: Any) -> None:
     """Kill pyrocq and its entire process group.
 
     If the pyrocq has its own process group (_own_pgrp=True), uses os.killpg
-    to kill the whole group (pyrocq + coq-lsp). Otherwise falls back to
+    to kill the whole group (pyrocq-server and its children). Otherwise falls back to
     process.terminate()/kill() to avoid killing our own process group.
     """
     if pyrocq is None or pyrocq.process is None:
@@ -1202,7 +1202,7 @@ def _set_workspace_if_needed(
 
     Side-effect: invokes :func:`_parse_project_flags` before
     ``pyrocq.set_workspace`` so that any dune-derived ``_RocqProject`` is
-    materialised on disk *before* coq-lsp indexes the workspace.
+    materialised on disk *before* pyrocq-server indexes the workspace.
     Without this, pyrocq-based tools on a fresh dune workspace would see a
     workspace with no project file, falling back to single-theory load
     paths and breaking cross-theory imports (an upstream pyrocq limitation).
@@ -1657,7 +1657,7 @@ async def _run_with_pyrocq(
         return _fail(
             lifespan_state if auto_record else None,
             tool,
-            _PYTANQUE_NOT_INSTALLED_HINT,
+            _PYROCQ_NOT_INSTALLED_HINT,
             "unavailable",
         )
 
@@ -1874,7 +1874,7 @@ async def rocq_compile(
     ``-Q``/``-R`` load path, ``.vo`` version skew) the result instead
     carries a ``diagnostic_hint`` naming the offending library and the
     setting to fix, and the recovery ``hint`` is omitted.
-    When coq-lsp is available in the active MCP session, the result
+    When pyrocq-server is available in the active MCP session, the result
     also includes ``state_capture_status``:
 
       - ``"ok"``: proof state was captured at the error position; the
@@ -1960,7 +1960,7 @@ async def rocq_compile_file(
     ``-Q``/``-R`` load path, ``.vo`` version skew) the result instead
     carries a ``diagnostic_hint`` naming the offending library and the
     setting to fix, and the recovery ``hint`` is omitted.
-    When coq-lsp is available in the active MCP session, the result
+    When pyrocq-server is available in the active MCP session, the result
     also includes ``state_capture_status``:
 
       - ``"ok"``: proof state was captured at the error position; the
@@ -1976,7 +1976,7 @@ async def rocq_compile_file(
         succeed; follow the original ``hint`` (typically
         ``rocq_start(file=..., line=..., character=...)``).
 
-    On a ``compile_error`` failure with coq-lsp available, the result
+    On a ``compile_error`` failure with pyrocq-server available, the result
     may also include ``errors``: a list of per-proof errors discovered
     by walking the file through pyrocq (one entry per failing chunk).
     Each entry is ``{proof_name, kind, start_line, end_line, code,
@@ -1992,7 +1992,7 @@ async def rocq_compile_file(
     *present and empty* (``errors: []``) when the walker ran but pyrocq
     did not reproduce the compiler-reported failure — treat this as "no
     additional errors found" rather than "no errors at all."  Absent
-    on success, when coq-lsp is unavailable, when the walker could
+    on success, when pyrocq-server is unavailable, when the walker could
     not run, and when ``ROCQ_COMPILE_MULTI_ERROR_CAP=0`` (feature
     disabled).  Tune via ``ROCQ_COMPILE_MULTI_ERROR_CAP`` (default 20,
     max entries) and ``ROCQ_COMPILE_MULTI_ERROR_TIMEOUT`` (default
@@ -2367,7 +2367,7 @@ async def rocq_assumptions(
 
             **Tip:** ``Print Assumptions`` triggers ``.vo`` opaque-proof
             fetching on first call (often 40+ modules on heavy library
-            imports).  A pyrocq restart from a timeout wipes Fleche, so a
+            imports).  A pyrocq restart from a timeout wipes pyrocq-server's document cache, so a
             retry with the *same* timeout pays the same opaque-fetch
             cost from scratch and will time out again — the cost
             survives ``pyrocq_restarted: True``.  Set ``timeout=`` high on
@@ -2502,7 +2502,7 @@ async def rocq_start(
     1. By theorem: file + theorem — start proving a specific theorem.
        Tip: for a scratch file under ``/tmp`` that needs the project's
        load path, keep the file name stable across iterations (e.g.
-       ``/tmp/probe.v``) — Fleche caches per file path, so rotating
+       ``/tmp/probe.v``) — pyrocq-server caches documents per file path, so rotating
        probe names defeats the warmth.
     2. By position: file + line + character — jump to any position in
        a file and see the proof goals there.  Useful for inspecting

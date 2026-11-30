@@ -208,7 +208,7 @@ def _get_or_create_import_state(
 ) -> Any:
     """Return a cached post-import pyrocq State, creating if needed.
 
-    Writes all *import_commands* to a cache ``.v`` file so that coq-lsp
+    Writes all *import_commands* to a cache ``.v`` file so that pyrocq-server
     processes them natively, then calls ``get_state_at_pos`` at the end
     of the file.  Subsequent calls with the same imports and workspace
     return the cached State instantly (skipping import re-processing).
@@ -224,7 +224,7 @@ def _get_or_create_import_state(
     ):
         return cached.state
 
-    # Build the cache file content from the import commands.  coq-lsp
+    # Build the cache file content from the import commands.  pyrocq-server
     # will process these as part of the file, so ``get_state_at_pos``
     # at the end gives us the complete post-import state.
     cache_content = "\n".join(import_commands) + "\n" if import_commands else ""
@@ -233,9 +233,9 @@ def _get_or_create_import_state(
     if file_changed:
         cache_file.write_text(cache_content)
 
-    # The file must exist on disk before set_workspace so coq-lsp can
+    # The file must exist on disk before set_workspace so pyrocq-server can
     # index it.  Force a workspace re-set when the file content changed
-    # so coq-lsp picks up the updated imports.
+    # so pyrocq-server picks up the updated imports.
     if file_changed:
         lifespan_state["current_workspace"] = None  # force re-set
     _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
@@ -286,7 +286,7 @@ def _get_file_end_state(
     except PermissionError:
         raise FileNotFoundError(f"File not accessible: {file}")
 
-    # coq-lsp re-reads individual files on every get_state_at_pos call,
+    # pyrocq-server re-reads individual files on every get_state_at_pos call,
     # so the workspace itself only needs re-setting when the workspace
     # path changes — _set_workspace_if_needed handles that.  Eagerly
     # invalidating ``current_workspace`` here used to defeat that cache
@@ -948,7 +948,7 @@ _MODULE_END_RE = re.compile(r"^\s*End\s+([A-Z][A-Za-z0-9_']*)\s*\.")
 
 def _scan_module_regions(source: str) -> list[tuple[int, int, str]]:
     """Return ``(start_line, end_line, name)`` for each Module/Module Type
-    block in *source*.  Lines are 0-based to match coq-lsp ranges.
+    block in *source*.  Lines are 0-based to match pyrocq-server ranges.
 
     Comment- and string-safe via :func:`verify._neutralize_for_regex`
     (length-preserving so line numbers survive).  A region is emitted
@@ -1817,7 +1817,7 @@ async def run_check(
         except ImportError:
             return {
                 "success": False,
-                "error": _server._PYTANQUE_NOT_INSTALLED_HINT,
+                "error": _server._PYROCQ_NOT_INSTALLED_HINT,
             }
 
         # Re-validate under the lock — pyrocq may have restarted between the
@@ -1966,7 +1966,7 @@ async def run_step_multi(
         except ImportError:
             return {
                 "success": False,
-                "error": _server._PYTANQUE_NOT_INSTALLED_HINT,
+                "error": _server._PYROCQ_NOT_INSTALLED_HINT,
             }
 
         # Re-validate under lock — pyrocq may have restarted since the outer check.

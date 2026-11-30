@@ -6,7 +6,7 @@
 
 An [MCP](https://modelcontextprotocol.io/) server for [Rocq](https://rocq-prover.org/) (formerly Coq) proof development. It exposes compilation, verification, querying, and interactive tactic stepping as MCP tools, so that LLM agents can write and check Rocq proofs.
 
-- **Thirteen MCP tools** backed by [pyrocq](https://github.com/ejgallego/coq-lsp) (Rocq's coq-lsp interactive backend).
+- **Twelve MCP tools** backed by [pyrocq](https://github.com/LLM4Rocq/pyrocq) (a light Rocq document manager built on the Rocq API).
 - **Interactive tools.** Inspect proof goals, search the environment, step through tactics.
 - **Staged verification.** Sandboxed audit of admits, axioms, and statement mismatches.
 - **State is cached across calls** for fast iteration.
@@ -15,8 +15,8 @@ An [MCP](https://modelcontextprotocol.io/) server for [Rocq](https://rocq-prover
 
 ## Prerequisites
 
-- **Rocq / Coq** -- `rocq c` must be on your `PATH`. If the workspace contains a `_RocqProject` or `_CoqProject` file, the server parses it for load-path flags (`-Q`, `-R`, `-I`). For **dune projects** (no `_CoqProject` but a `dune-project` file present), the server auto-detects load paths via `dune coq top` — or `dune rocq top` for modern `(using rocq ...)` projects — once per `(coq.theory ...)` / `(rocq.theory ...)` stanza, so multi-theory workspaces resolve cross-theory imports correctly, and writes a `_RocqProject` file in the workspace so that coq-lsp also picks them up. This generated file stays in the workspace and should be added to `.gitignore`. Otherwise it defaults to `-Q <workspace> Test`.
-- **pyrocq** (from [coq-lsp](https://github.com/ejgallego/coq-lsp)) -- **recommended**. Powers the interactive tools (`rocq_query`, `rocq_assumptions`, `rocq_start`, `rocq_check`, `rocq_step_multi`, `rocq_toc`, `rocq_notations`) and the proof-state enrichment / multi-error walker on `rocq_compile_file`. Without `pyrocq` you fall back to `rocq c`-only operation: `rocq_compile`, `rocq_compile_file` (first error only, no goals), `rocq_verify`, `rocq_diag` — a substantial reduction in what an agent can do.
+- **Rocq / Coq** -- `rocq c` must be on your `PATH`. If the workspace contains a `_RocqProject` or `_CoqProject` file, the server parses it for load-path flags (`-Q`, `-R`, `-I`). For **dune projects** (no `_CoqProject` but a `dune-project` file present), the server auto-detects load paths via `dune coq top` — or `dune rocq top` for modern `(using rocq ...)` projects — once per `(coq.theory ...)` / `(rocq.theory ...)` stanza, so multi-theory workspaces resolve cross-theory imports correctly, and writes a `_RocqProject` file in the workspace so that `pyrocq-server` also picks them up. This generated file stays in the workspace and should be added to `.gitignore`. Otherwise it defaults to `-Q <workspace> Test`.
+- **pyrocq-server** (from [pyrocq](https://github.com/LLM4Rocq/pyrocq), Rocq 9.0 or later) -- **recommended**. Install it with `opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git`, in the same opam switch as `rocq c` (so both use the same Rocq). Powers the interactive tools (`rocq_query`, `rocq_assumptions`, `rocq_start`, `rocq_check`, `rocq_step_multi`, `rocq_toc`) and the proof-state enrichment / multi-error walker on `rocq_compile_file`. Without `pyrocq` you fall back to `rocq c`-only operation: `rocq_compile`, `rocq_compile_file` (first error only, no goals), `rocq_verify`, `rocq_diag` — a substantial reduction in what an agent can do.
 - **Python 3.11+**
 
 ## Installation
@@ -24,7 +24,7 @@ An [MCP](https://modelcontextprotocol.io/) server for [Rocq](https://rocq-prover
 Using [uv](https://docs.astral.sh/uv/):
 
 ```bash
-# Install (includes pytanque for interactive tools)
+# Install (includes the pyrocq client for interactive tools)
 uv pip install -e .
 ```
 
@@ -36,17 +36,17 @@ uv pip install -e ".[dev]"
 
 ## Tools
 
-The server exposes thirteen MCP tools:
+The server exposes twelve MCP tools:
 
-### Compilation tools (compiler-based, no pytanque needed)
+### Compilation tools (compiler-based, no pyrocq-server needed)
 
 | Tool | Description |
 |------|-------------|
-| **`rocq_compile`** | Batch-compile Rocq source code via rocq c. Best for checking a finished proof. On error, returns error positions and a `state_capture_status` field; when `pyrocq`/coq-lsp is available and the failure is inside a proof, also returns a reusable `state_id` and the goals at the error position. For scratch iteration, prefer `rocq_start` + `rocq_check` / `rocq_step_multi` (interactive session keeps imports warm). |
-| **`rocq_compile_file`** | Whole-file `rocq c` compile of a `.v` file on disk. Best for finished proofs, axiom audits, and final verification. Preferred over `rocq_compile` for large files (source stays on disk, no full-text transmission over MCP). On error, returns error positions and a `state_capture_status` field; when `pyrocq`/coq-lsp is available and the failure is inside a proof, also returns a reusable `state_id` and the goals at the error position. Cleans up compilation artifacts but preserves the source file (in a dune project the `.vo` instead goes to `_build/default` and is kept there — see the **Dune projects** callout below). Three opt-in tuning kwargs (`keep_vo`, `mode`, `timing`) — see the **Compile-file options** callout below. For scratch iteration, prefer `rocq_start` + `rocq_check` / `rocq_step_multi` (interactive session keeps imports warm). On failure with `pyrocq` available, the response also carries an `errors` list with per-declaration entries — see the Multi-error reporting callout below. |
+| **`rocq_compile`** | Batch-compile Rocq source code via rocq c. Best for checking a finished proof. On error, returns error positions and a `state_capture_status` field; when `pyrocq-server` is available and the failure is inside a proof, also returns a reusable `state_id` and the goals at the error position. For scratch iteration, prefer `rocq_start` + `rocq_check` / `rocq_step_multi` (interactive session keeps imports warm). |
+| **`rocq_compile_file`** | Whole-file `rocq c` compile of a `.v` file on disk. Best for finished proofs, axiom audits, and final verification. Preferred over `rocq_compile` for large files (source stays on disk, no full-text transmission over MCP). On error, returns error positions and a `state_capture_status` field; when `pyrocq-server` is available and the failure is inside a proof, also returns a reusable `state_id` and the goals at the error position. Cleans up compilation artifacts but preserves the source file (in a dune project the `.vo` instead goes to `_build/default` and is kept there — see the **Dune projects** callout below). Three opt-in tuning kwargs (`keep_vo`, `mode`, `timing`) — see the **Compile-file options** callout below. For scratch iteration, prefer `rocq_start` + `rocq_check` / `rocq_step_multi` (interactive session keeps imports warm). On failure with `pyrocq` available, the response also carries an `errors` list with per-declaration entries — see the Multi-error reporting callout below. |
 | **`rocq_verify`** | Verify that a proof actually proves the original statement. Wraps in a `Module M.` sandbox to catch type redefinition, `Admitted`/`Abort`, custom axioms, and statement mismatches. Run after `rocq_compile` or `rocq_compile_file` succeeds. |
 
-### Interactive tools (pytanque-based, require `pyrocq`)
+### Interactive tools (require `pyrocq-server`)
 
 | Tool | Description |
 |------|-------------|
@@ -56,7 +56,6 @@ The server exposes thirteen MCP tools:
 | **`rocq_check`** | Run proof commands with cached imports — fast iterative checking. **Requires `from_state`** (the `state_id` returned by `rocq_start` or a previous `rocq_check`). On error, returns `last_valid_state_id` for immediate recovery via `rocq_check(from_state=...)` or `rocq_step_multi(from_state=...)`. Includes `stale_warning` if the source file was modified — or a dependency `.vo` was rebuilt through the server — since session start. |
 | **`rocq_step_multi`** | Try multiple tactics at once — find what works without guessing. **Requires `from_state`**. Useful for auto-solving subgoals (pass standard automation tactics) or exploring proof structure. Does not advance the state; commit the winner with `rocq_check`. Max 20 tactics per call. |
 | **`rocq_toc`** | Get the structure of a `.v` file: all definitions, lemmas, theorems, and sections as a hierarchical outline. Does not require an active session. |
-| **`rocq_notations`** | List all notations in a Rocq statement and how they resolve (which scope, which module). Helps debug notation ambiguity (e.g., is `+` in `nat_scope` or `Z_scope`?). |
 
 ### Diagnostic tools
 
@@ -88,7 +87,7 @@ The server exposes thirteen MCP tools:
 
 > **Proof-tactics chain status:** When a `rocq_check` call finishes a proof (`proof_finished: True`), the server walks the LRU state table backward from the leaf to reconstruct `proof_tactics`. If an ancestor state was LRU-evicted, or (defensively) a cycle is detected, the walk cannot complete; the response then **omits** `proof_tactics` and `proof_hint` and carries `proof_tactics_status` (`"ancestor_evicted"` or `"cycle"`), `proof_tactics_broken_at: int` (the state id where the walk gave up), and a short `proof_tactics_hint` instead. Clients that ignore these keys see no half-chain — they never render a partial walk as a finished proof.
 
-> **Per-call timeout clamp:** When any pyrocq-routed tool (`rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`, `rocq_notations`) is invoked with `timeout=<seconds>` exceeding `ROCQ_QUERY_TIMEOUT_CAP` (default 300), the call runs with the cap as the actual budget and the response carries `clamped_timeout: <cap>`. The `timeout=` parameter is the user's request; `clamped_timeout` is the server-side ceiling.
+> **Per-call timeout clamp:** When any pyrocq-routed tool (`rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`) is invoked with `timeout=<seconds>` exceeding `ROCQ_QUERY_TIMEOUT_CAP` (default 300), the call runs with the cap as the actual budget and the response carries `clamped_timeout: <cap>`. The `timeout=` parameter is the user's request; `clamped_timeout` is the server-side ceiling.
 
 ### Choosing a tool
 
@@ -105,7 +104,7 @@ The tools table above is reference-style.  This subsection is intent → tool: f
 | Verify a proof matches its stated theorem | `rocq_verify` |
 | Audit which axioms a proof depends on | `rocq_assumptions` |
 | List definitions / lemmas in a file | `rocq_toc` |
-| List notations available at a position | `rocq_notations` |
+| Find where a notation is defined and in which scope | `rocq_query` with `Locate "_ + _".` |
 | Check pyrocq health, memory, recent errors | `rocq_diag` |
 | Check the server is OK & which opam switch it runs on | `rocq_health` |
 | Change the server's opam switch in-session | `rocq_switch` |
@@ -183,11 +182,11 @@ When a `diagnostic_hint` is present the recovery `hint` (re-open at the error po
 - **LRU-protected state table.** A `state_id` you keep querying via `from_state` will not be evicted by a peer caller churning through new states (see `ROCQ_MAX_STATES`).
 - **No implicit current state.** `rocq_check` and `rocq_step_multi` require `from_state` explicitly — there is no global "last touched" state a peer could re-point under you.
 
-The remaining cross-agent costs are pure latency: workspace-swap thrash when peers are on different workspaces, pyrocq RAM growth from accumulated Fleche cache, and the rare case of a peer calling `force_restart=True` (which kills pyrocq under everyone).  A second process-global mutator is `rocq_switch`, which moves the *whole* server to a different opam switch — killing pyrocq and clearing the state table for everyone, and potentially invalidating in-flight `.vo` artifacts.  It is a deliberate operator action rather than incidental contention, but in a shared session check `rocq_diag`'s `live_states` for peer entries before calling it (see the **Switch selection** callout).
+The remaining cross-agent costs are pure latency: workspace-swap thrash when peers are on different workspaces, pyrocq-server RAM growth from accumulated document states, and the rare case of a peer calling `force_restart=True` (which kills pyrocq under everyone).  A second process-global mutator is `rocq_switch`, which moves the *whole* server to a different opam switch — killing pyrocq and clearing the state table for everyone, and potentially invalidating in-flight `.vo` artifacts.  It is a deliberate operator action rather than incidental contention, but in a shared session check `rocq_diag`'s `live_states` for peer entries before calling it (see the **Switch selection** callout).
 
 **Agent-side recovery: `rocq_start(..., force_restart=True)`.**  When a `state_id` you actively depend on goes missing despite the LRU floor — typically because a peer just force-restarted pyrocq — `rocq_start` with `force_restart=True` is the recovery.  This kills pyrocq, clears the state table, respawns a fresh pyrocq, and returns a new `state_id`.  Note that "fresh" is point-in-time: a different concurrent caller can `force_restart` again right after, so this is recovery, not enforced isolation.  For non-contention triggers (RAM bloat, indexing corruption) the same call applies.
 
-**Orchestrator-side monitoring: `rocq_diag`.**  When you cannot deploy a separate `rocq-mcp` per sub-agent (see the Claude Code escape hatch below for one workaround), `rocq_diag` is the natural primitive for spotting cross-agent interference.  Useful checks between sub-agent dispatches: `live_states[*].file` shows entries created by peer callers (sharing signal when agents are on disjoint files); `memory.pyrocq_rss_mb` against `max_rss_mb_threshold` catches accumulated Fleche bloat before it forces a restart; `recent_errors` shows whether a peer just hit `lock_contended` / `memory_exhausted` / a `force_restart`; `load_average["1m"]` against the host CPU count distinguishes CPU saturation from a diverging tactic when a timeout fires (`None` on platforms without `os.getloadavg`).  Field reports suggest this tool is consistently underused — worth a checklist line in your orchestrator prompt.
+**Orchestrator-side monitoring: `rocq_diag`.**  When you cannot deploy a separate `rocq-mcp` per sub-agent (see the Claude Code escape hatch below for one workaround), `rocq_diag` is the natural primitive for spotting cross-agent interference.  Useful checks between sub-agent dispatches: `live_states[*].file` shows entries created by peer callers (sharing signal when agents are on disjoint files); `memory.pyrocq_rss_mb` against `max_rss_mb_threshold` catches accumulated state bloat before it forces a restart; `recent_errors` shows whether a peer just hit `lock_contended` / `memory_exhausted` / a `force_restart`; `load_average["1m"]` against the host CPU count distinguishes CPU saturation from a diverging tactic when a timeout fires (`None` on platforms without `os.getloadavg`).  Field reports suggest this tool is consistently underused — worth a checklist line in your orchestrator prompt.
 
 **Operator-side hardening:** the cleanest deployment is one `rocq-mcp` subprocess per concurrent agent.  Over stdio this happens naturally when each MCP client launches its own server; the case that needs care is parallel sub-agents within one client, which inherit the parent's MCP connections and share one `rocq-mcp`.  If you're orchestrating parallel Rocq work, prefer separate top-level invocations over one parent with concurrent sub-agents — or, within one client, the named-pool pattern below.
 
@@ -231,7 +230,7 @@ mcpServers:
 
 Each worktree carries its own checkout, its own auto-generated `_RocqProject` (see *Prerequisites*), and its own scratch files — neither sub-agent can clobber the other's interactive sessions through a file edit, and `_RocqProject` regeneration in one worktree does not invalidate the other's load paths.
 
-**Per-call timeout override.**  Pytanque-based tools (those routed through `_run_with_pyrocq`: `rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`, `rocq_notations`) accept a `timeout=<seconds>` kwarg that overrides `ROCQ_PYROCQ_TIMEOUT` for that one call (clamped to `ROCQ_QUERY_TIMEOUT_CAP`).  On a timeout, prefer bumping `timeout=` per-call rather than raising the global default.
+**Per-call timeout override.**  Interactive tools (those routed through `_run_with_pyrocq`: `rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`) accept a `timeout=<seconds>` kwarg that overrides `ROCQ_PYROCQ_TIMEOUT` for that one call (clamped to `ROCQ_QUERY_TIMEOUT_CAP`).  On a timeout, prefer bumping `timeout=` per-call rather than raising the global default.
 
 ## Briefing sub-agents
 
@@ -260,14 +259,14 @@ Before any Write or `rocq c` on a .v file:
 | `ROCQ_WORKSPACE` | current directory | Working directory for Rocq compilation; used as the final fallback when no project marker is found by walking up from the file. When set explicitly, all workspace parameters are constrained to this directory or its subdirectories. |
 | `ROCQ_COMPILE_TIMEOUT` | `60` | Timeout (seconds) for `rocq_compile`. `ROCQ_COQC_TIMEOUT` is still read as a legacy alias |
 | `ROCQ_VERIFY_TIMEOUT` | `120` | Timeout (seconds) for `rocq_verify` |
-| `ROCQ_PYROCQ_TIMEOUT` | `30` | Timeout (seconds) for pytanque-based tools |
-| `ROCQ_QUERY_TIMEOUT_CAP` | `300` | Cap (seconds) on the per-call `timeout` parameter of any pytanque-based tool (`rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`, `rocq_notations`); larger values are clamped and the response carries `clamped_timeout: <cap>` |
+| `ROCQ_PYROCQ_TIMEOUT` | `30` | Timeout (seconds) for interactive (pyrocq-server) tools |
+| `ROCQ_QUERY_TIMEOUT_CAP` | `300` | Cap (seconds) on the per-call `timeout` parameter of any interactive tool (`rocq_query`, `rocq_start`, `rocq_step_multi`, `rocq_check`, `rocq_assumptions`, `rocq_toc`); larger values are clamped and the response carries `clamped_timeout: <cap>` |
 | `ROCQ_ENRICHMENT_TIMEOUT_CAP` | `5.0` | Cap (seconds) on per-call proof-state capture after a `rocq_compile` / `rocq_compile_file` failure |
 | `ROCQ_COMPILE_MULTI_ERROR_CAP` | `20` | Maximum number of per-declaration errors collected in the `errors` field on a failed `rocq_compile_file`. Set to `0` to disable the feature. |
 | `ROCQ_COMPILE_MULTI_ERROR_TIMEOUT` | `5.0` | Per-chunk timeout (seconds) for the multi-error walker used by `rocq_compile_file`. Raise it for heavy projects (e.g. a slow VST `Require`); the walker's overall budget follows it (at least `2×` this value), so bumping it now takes effect rather than being clamped by `ROCQ_ENRICHMENT_TIMEOUT_CAP`. |
 | `ROCQ_DUNE_BUILD` | `1` | When `1` (default), `rocq_compile_file` in a dune project builds via `dune build` / redirects rocq c output into `_build/default` so the source tree stays free of `.vo` shadows. Set to `0` to force legacy compiler-into-source-tree compilation. |
 | `ROCQ_MAX_PYROCQ_RSS_MB` | `min(50% of system RAM, 16384)` | Maximum pyrocq subprocess RSS (MB). On breach, the call aborts via the timeout recovery path; response includes `reason: "memory_exhausted"` and `pyrocq_restarted: True`. |
-| `ROCQ_MAX_STATES` | `1000` | Cap on the in-memory state table (LRU-evicted). The entry itself is tiny; the real cost lives in pyrocq's Fleche cache and is bounded by `ROCQ_MAX_PYROCQ_RSS_MB`. Bump if two or more callers share this process (e.g. parallel sub-agents) and parked states get evicted before they're reused. |
+| `ROCQ_MAX_STATES` | `1000` | Cap on the in-memory state table (LRU-evicted). The entry itself is tiny; the real cost lives in pyrocq-server's document states and is bounded by `ROCQ_MAX_PYROCQ_RSS_MB`. Bump if two or more callers share this process (e.g. parallel sub-agents) and parked states get evicted before they're reused. |
 | `ROCQ_COMPILER_BINARY` | `rocq c` if `rocq` is on `PATH`, else `coqc` | Compile command (may contain arguments). `ROCQ_COQC_BINARY` is still read as a legacy alias |
 | `ROCQ_MAX_SOURCE_SIZE` | `1000000` | Maximum source size in bytes |
 
@@ -281,7 +280,7 @@ The verification tool (`rocq_verify`) uses defense in depth with three verificat
 
 1. **Phase 1 -- Module M sandbox.** The proof is wrapped inside `Module M. ... End M.`. The theorem is re-stated outside and proved via `exact M.<name>`. This is the strongest sandbox but can time out on compute-heavy proofs.
 
-2. **Phase 2 -- Shared-defs template.** For problems with Inductive/Record/Definition types, type definitions are placed outside Module M to avoid nominal typing mismatches, while the proof stays inside the sandbox. Uses pytanque's `toc` to extract problem structure. Falls back from Phase 1 when type incompatibilities are detected.
+2. **Phase 2 -- Shared-defs template.** For problems with Inductive/Record/Definition types, type definitions are placed outside Module M to avoid nominal typing mismatches, while the proof stays inside the sandbox. Uses pyrocq's `toc` to extract problem structure. Falls back from Phase 1 when type incompatibilities are detected.
 
 3. **Phase 3 -- Direct verification.** When Phase 1 or Phase 2 times out or fails, the proof is compiled standalone (no Module M) with the full original timeout budget. Correctness is verified by comparing `Check <name>.` output against the problem statement's expected type after normalization. Additional security checks compensate for the lack of a sandbox (see below). This phase handles compute-heavy proofs that are too slow under Module M wrapping.
 
@@ -342,7 +341,7 @@ All tools that accept file paths validate that resolved paths stay within the co
 
 ### Project file security
 
-When `_RocqProject` or `_CoqProject` is present, the server parses it for rocq c load-path flags (`-Q`, `-R`, `-I`). For **dune projects** (no project file but a `dune-project` file exists), the server runs `dune coq top` (legacy `(coq.theory ...)` stanzas) or `dune rocq top` (modern `(using rocq ...)` / `(rocq.theory ...)` stanzas) once per theory stanza in the workspace and unions the resulting flags into a generated `_RocqProject` so coq-lsp also picks them up. Querying every theory is required for multi-theory workspaces; querying just one would leave cross-theory imports broken. This generated file (marked with a `# Auto-generated by rocq-mcp from dune` header) stays in the workspace and should be added to `.gitignore`. Existing user-created project files are never overwritten. For safety:
+When `_RocqProject` or `_CoqProject` is present, the server parses it for rocq c load-path flags (`-Q`, `-R`, `-I`). For **dune projects** (no project file but a `dune-project` file exists), the server runs `dune coq top` (legacy `(coq.theory ...)` stanzas) or `dune rocq top` (modern `(using rocq ...)` / `(rocq.theory ...)` stanzas) once per theory stanza in the workspace and unions the resulting flags into a generated `_RocqProject` so `pyrocq-server` also picks them up. Querying every theory is required for multi-theory workspaces; querying just one would leave cross-theory imports broken. This generated file (marked with a `# Auto-generated by rocq-mcp from dune` header) stays in the workspace and should be added to `.gitignore`. Existing user-created project files are never overwritten. For safety:
 
 - **`-arg` allowlist** -- Only known-safe flags are passed through (e.g., `-noinit`, `-w`, `-impredicative-set`, `-native-compiler {yes,no,ondemand}`). Dangerous flags like `-load-vernac-source` are silently dropped.
 - **Path containment** -- For `_RocqProject`/`_CoqProject`, directories in `-Q`/`-R`/`-I` must resolve within the workspace. Absolute paths and `../` traversals outside the workspace are rejected, with one exception: an absolute path inside the active opam switch's Rocq library tree (`$OPAM_SWITCH_PREFIX/lib/coq`) is accepted, so a project can map an opam-installed library to a logical name. For dune-detected paths, containment is checked against the dune project root (the directory containing `dune-project`), since build artifacts typically live in `_build/` at the project root.
@@ -378,19 +377,19 @@ Add to your MCP client configuration (e.g., Claude Desktop, Claude Code):
 uv run pytest
 ```
 
-Tests for pytanque-based tools (`rocq_query`, `rocq_assumptions`, `rocq_start`, `rocq_check`, `rocq_step_multi`, `rocq_toc`, `rocq_notations`) require `pyrocq` to be installed. Integration tests will be skipped automatically if it is not available.
+Tests for interactive tools (`rocq_query`, `rocq_assumptions`, `rocq_start`, `rocq_check`, `rocq_step_multi`, `rocq_toc`) require `pyrocq-server` to be installed. Integration tests will be skipped automatically if it is not available.
 
 ## Project Structure
 
 ```
 src/rocq_mcp/
   __init__.py            Package init
-  server.py              MCP server, 13 @mcp.tool wrappers, pyrocq subprocess management
+  server.py              MCP server, 12 @mcp.tool wrappers, pyrocq-server subprocess management
   compile.py             compiler-based tools: compile, compile_file, verify
-  compile_enrichment.py  Compile-error-state orchestration (PYROCQ state capture)
+  compile_enrichment.py  Compile-error-state orchestration (pyrocq state capture)
   diag.py                rocq_diag snapshot builder (pyrocq uptime, memory, recent errors)
   health.py              rocq_health / rocq_switch backing: opam-switch detection, toolchain probe
-  interactive.py         pytanque-based tools: start, check, step_multi, query, assumptions, toc, notations
+  interactive.py         pyrocq-based tools: start, check, step_multi, query, assumptions, toc
   verify.py              Rocq lexer scanner, Module M. verification, Print Assumptions parsing
 tests/
   conftest.py           Shared fixtures
@@ -406,7 +405,6 @@ tests/
   test_check.py         Tests for rocq_check (requires pyrocq)
   test_step_multi.py    Tests for rocq_step_multi
   test_toc.py           Tests for rocq_toc
-  test_notations.py     Tests for rocq_notations
   test_health.py        Tests for rocq_health / rocq_switch + switch detection
   test_timeout.py       Tests for timeout handling
   test_integration.py   Integration tests

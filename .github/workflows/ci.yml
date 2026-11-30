@@ -16,7 +16,7 @@ jobs:
       - name: Setup OCaml
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: 5.2.x
+          ocaml-compiler: 5.3.x
           opam-repositories: |
             default: https://github.com/ocaml/opam-repository.git
 
@@ -28,13 +28,15 @@ jobs:
             ~/.opam
             ~/.cache/opam
             _opam
-          key: ocaml-deps-${{ runner.os }}-5.2.x-${{ hashFiles('.github/opam-packages.txt') }}
+          key: ocaml-deps-${{ runner.os }}-5.3.x-${{ hashFiles('.github/opam-packages.txt', '.github/pyrocq-ref') }}
           
       - name: Install Rocq dependencies
         if: steps.cache-ocaml.outputs.cache-hit != 'true'
         run: |
-          # The package list also keys the cache: edit it to refresh.
+          # The package list and the pyrocq commit key the cache: edit
+          # either to refresh.
           xargs opam install -y < .github/opam-packages.txt
+          opam pin add -y pyrocq "git+https://github.com/LLM4Rocq/pyrocq.git#$(cat .github/pyrocq-ref)"
 
   test:
     needs: setup-ocaml
@@ -69,7 +71,7 @@ jobs:
       - name: Setup OCaml
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: 5.2.x
+          ocaml-compiler: 5.3.x
           opam-repositories: |
             default: https://github.com/ocaml/opam-repository.git
 
@@ -80,14 +82,14 @@ jobs:
             ~/.opam
             ~/.cache/opam
             _opam
-          key: ocaml-deps-${{ runner.os }}-5.2.x-${{ hashFiles('.github/opam-packages.txt') }}
+          key: ocaml-deps-${{ runner.os }}-5.3.x-${{ hashFiles('.github/opam-packages.txt', '.github/pyrocq-ref') }}
           
       - name: Verify Rocq toolchain
         # Fail fast: a missing compiler silently skips ~200 tests otherwise.
         run: |
           eval $(opam env)
           rocq --version
-          pyrocq --version || command -v pyrocq
+          pyrocq-server --version
 
       - name: Run tests
         run: |

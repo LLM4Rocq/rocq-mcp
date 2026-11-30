@@ -60,7 +60,7 @@ class ProofError:
     broken ``Require Import``) and for the synthetic single-chunk fallback
     used when ``pyrocq.toc`` is unavailable.
 
-    ``kind`` mirrors the coq-lsp ``detail`` string for named entries
+    ``kind`` mirrors the toc ``detail`` string for named entries
     (``"Theorem"`` / ``"Instance"`` / ...) and is the sentinel
     ``"<top-level>"`` for inter-chunk vernaculars or ``"<file>"`` for the
     whole-file fallback chunk.
@@ -98,7 +98,7 @@ def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
     """Run ``pyrocq.toc(file)``, returning ``None`` on any expected failure.
 
     The two failure modes observed in practice are :class:`RocqError`
-    (parse failures inside coq-lsp) and :class:`TypeError` (raised by
+    (parse failures inside pyrocq-server) and :class:`TypeError` (raised by
     pyrocq itself when the response cannot be unpacked into the typed
     structure).
     """

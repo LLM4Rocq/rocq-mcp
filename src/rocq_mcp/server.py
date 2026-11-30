@@ -88,22 +88,22 @@ if _timeout_config_msg:
     warnings.warn(_timeout_config_msg, RuntimeWarning, stacklevel=2)
 
 
-# Single source of truth for the per-call "pytanque ImportError" envelope hint.
+# Single source of truth for the per-call "pyrocq ImportError" envelope hint.
 # Used by _ensure_pet, _run_with_pet, run_check, and run_step_multi — all of
 # which surface this string in the ``error`` field of their {success:false,
 # reason:"unavailable"} envelope.  Centralized so future copy churn cannot
 # resurrect a phantom ``pip install 'rocq-mcp[interactive]'`` recipe (no
 # ``[interactive]`` extra exists; petanque ships with coq-lsp).
 _PYTANQUE_NOT_INSTALLED_HINT = (
-    "pytanque is not installed. Petanque (the `pet` binary and the matching "
-    "pytanque Python binding) ships with coq-lsp — see "
-    "https://github.com/ejgallego/coq-lsp for install instructions "
-    "appropriate to your environment."
+    "pyrocq is not installed. The interactive tools need the pyrocq Python "
+    "client and the matching `pyrocq-server` binary (opam package pyrocq, "
+    "built against the same Rocq as `rocq c`) — see "
+    "https://github.com/llm4rocq/pyrocq for install instructions."
 )
 
 
 def _check_pet_availability() -> str | None:
-    """Return a warning message when pet (pytanque + ``pet`` binary) is missing.
+    """Return a warning message when pet (pyrocq + ``pet`` binary) is missing.
 
     The interactive tools and the multi-error / state-capture enrichment on
     ``rocq_compile_file`` all route through pet.  Falling back to compiler-only
@@ -114,30 +114,30 @@ def _check_pet_availability() -> str | None:
 
     Returns ``None`` when both halves of the install are present.
     """
-    pytanque_missing = False
+    pyrocq_missing = False
     try:
-        import pytanque  # noqa: F401
+        import pyrocq  # noqa: F401
     except ImportError:
-        pytanque_missing = True
-    pet_binary_missing = shutil.which("pet") is None
-    if not (pytanque_missing or pet_binary_missing):
+        pyrocq_missing = True
+    pet_binary_missing = (
+        shutil.which(os.environ.get("PYROCQ_SERVER") or "pyrocq-server") is None
+    )
+    if not (pyrocq_missing or pet_binary_missing):
         return None
     parts = []
-    if pytanque_missing:
-        parts.append("the pytanque Python binding is not importable")
+    if pyrocq_missing:
+        parts.append("the pyrocq Python binding is not importable")
     if pet_binary_missing:
-        parts.append("the `pet` binary is not on PATH")
+        parts.append("`pyrocq-server` is not on PATH (nor set via PYROCQ_SERVER)")
     return (
         "pet not detected: " + " and ".join(parts) + ". "
         "Interactive tools (rocq_start / rocq_check / rocq_step_multi / "
-        "rocq_query / rocq_assumptions / rocq_toc / rocq_notations) and "
+        "rocq_query / rocq_assumptions / rocq_toc) and "
         "proof-state enrichment on rocq_compile_file will return "
         'reason="unavailable". '
-        "Petanque (the `pet` binary and the matching pytanque Python "
-        "binding) ships with coq-lsp; both halves must be installed "
-        "together.  `pip` / `uv` cannot install petanque on their own — "
-        "see https://github.com/ejgallego/coq-lsp for install "
-        "instructions appropriate to your environment."
+        "Install both halves of pyrocq (the Python client and the "
+        "`pyrocq-server` binary built against the same Rocq) — see "
+        "https://github.com/llm4rocq/pyrocq."
     )
 
 
@@ -189,7 +189,7 @@ _DUNE_BUILD_ENABLED: bool = os.environ.get("ROCQ_DUNE_BUILD", "1") != "0"
 
 @lifespan
 async def app_lifespan(server: Any) -> Any:
-    """Server lifespan. Pet is spawned lazily on first pytanque call."""
+    """Server lifespan. Pet is spawned lazily on first pyrocq call."""
     state: dict[str, Any] = {
         "pet_client": None,
         "workspace": ROCQ_WORKSPACE,
@@ -1011,7 +1011,7 @@ def _parse_project_flags(ws: Path) -> list[str]:
 # Pet subprocess management
 # ---------------------------------------------------------------------------
 
-# Global lock for ALL pytanque operations. Pytanque's stdio pipe is
+# Global lock for ALL pyrocq operations. Pyrocq's stdio pipe is
 # single-duplex -- concurrent reads/writes corrupt JSON-RPC framing.
 # NOTE: _pet_lock may be replaced after a timeout (see _force_release_pet_lock).
 # All _execute functions must capture a local reference before acquiring.
@@ -1066,7 +1066,7 @@ async def _force_release_pet_lock() -> None:
 def _ensure_pet(lifespan_state: dict[str, Any]) -> Any:
     """Lazy-initialize pet subprocess. Must be called with _pet_lock held."""
     try:
-        from pytanque import Pytanque, PytanqueMode
+        from pyrocq import Pyrocq
     except ImportError:
         raise ImportError(_PYTANQUE_NOT_INSTALLED_HINT)
 
@@ -1076,7 +1076,7 @@ def _ensure_pet(lifespan_state: dict[str, Any]) -> Any:
             _kill_pet(pet)  # Full cleanup: kill + wait + close FDs
             for hook in _pet_invalidation_hooks:
                 hook()
-        pet = Pytanque(mode=PytanqueMode.STDIO)
+        pet = Pyrocq()
         pet.connect()
         # Attempt process group setup for clean kill.
         # May fail on macOS if child already exec'd -- that's OK,
@@ -1151,7 +1151,7 @@ def _kill_pet(pet: Any) -> None:
 
 
 def _try_close_pet(pet: Any) -> None:
-    """Close pytanque's pipe file descriptors without killing."""
+    """Close pyrocq's pipe file descriptors without killing."""
     if pet is None or pet.process is None:
         return
     for stream in [pet.process.stdin, pet.process.stdout, pet.process.stderr]:
@@ -1201,7 +1201,7 @@ def _set_workspace_if_needed(
     materialised on disk *before* coq-lsp indexes the workspace.
     Without this, pet-based tools on a fresh dune workspace would see a
     workspace with no project file, falling back to single-theory load
-    paths and breaking cross-theory imports (an upstream pytanque limitation).
+    paths and breaking cross-theory imports (an upstream pyrocq limitation).
     """
     ws = str(Path(workspace).resolve())
     if lifespan_state.get("current_workspace") != ws:
@@ -1217,7 +1217,7 @@ def _set_workspace_if_needed(
 # Async-level serialization to prevent deadlock on timeout.
 # Unlike threading.Lock, asyncio.Semaphore is released even when the
 # thread is orphaned by asyncio.wait_for timeout.
-# Shared across ALL pet operations (step + query) because pytanque's
+# Shared across ALL pet operations (step + query) because pyrocq's
 # stdio pipe is single-duplex.
 _pet_semaphore: asyncio.Semaphore | None = None
 
@@ -1563,11 +1563,11 @@ async def _handle_pet_failure(
 ) -> dict[str, Any]:
     """Build a unified failure response for ``_run_with_pet``'s except arms.
 
-    When *killed_pet* is True (timeout / dead PetanqueError / BrokenPipe /
+    When *killed_pet* is True (timeout / dead RocqError / BrokenPipe /
     ConnectionError), invalidates the pet client, force-releases the
     pet lock, optionally invokes the caller's *on_timeout* hook, and
     tags the response with ``pet_restarted: True``.  When False
-    (lock contention / live PetanqueError / FileNotFoundError /
+    (lock contention / live RocqError / FileNotFoundError /
     unexpected OSError-class exception), leaves the pet alone.
 
     Both paths merge *partial_state* (if any) into the response and
@@ -1605,11 +1605,11 @@ async def _run_with_pet(
 ) -> Any:
     """Run *fn(pet)* with the pet client, handling lock/semaphore/timeout/errors.
 
-    The helper encapsulates the full boilerplate shared by every pytanque
+    The helper encapsulates the full boilerplate shared by every pyrocq
     operation that follows the simple "acquire lock, ensure pet, do work"
     pattern:
 
-    1. PetanqueError import check
+    1. RocqError import check
     2. _pet_lock acquisition with timeout
     3. _ensure_pet (lazy-init the pet subprocess)
     4. asyncio.Semaphore + asyncio.wait_for (async-level timeout)
@@ -1648,7 +1648,7 @@ async def _run_with_pet(
     ``"memory_exhausted"``, ``"lock_contended"``, ``"unavailable"``).
     """
     try:
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
     except ImportError:
         return _fail(
             lifespan_state if auto_record else None,
@@ -1744,7 +1744,7 @@ async def _run_with_pet(
                 error=f"{tool}: pet is busy (lock contention). Try again.",
                 auto_record=auto_record,
             )
-        except PetanqueError as e:
+        except RocqError as e:
             if not _pet_alive(lifespan_state.get("pet_client")):
                 return await _handle_pet_failure(
                     lifespan_state,
@@ -1778,7 +1778,7 @@ async def _run_with_pet(
                 lifespan_state,
                 tool,
                 reason="unavailable",
-                error="pet binary not found on PATH. Install coq-lsp.",
+                error="pyrocq-server not found (PATH / PYROCQ_SERVER). Install pyrocq.",
                 auto_record=auto_record,
             )
         except (OSError, RuntimeError, ValueError, TypeError) as e:
@@ -1815,7 +1815,6 @@ from rocq_mcp.interactive import (  # noqa: E402
     run_check,
     run_step_multi,
     run_toc,
-    run_notations,
 )
 from rocq_mcp.diag import (  # noqa: E402
     _DIAG_LIVE_STATES_CAP,
@@ -2465,62 +2464,6 @@ async def rocq_toc(
 
 
 # ---------------------------------------------------------------------------
-# Tool: rocq_notations
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def rocq_notations(
-    statement: str,
-    preamble: str = "",
-    workspace: str = "",
-    timeout: int = 0,
-    ctx: Context = None,
-) -> dict[str, Any]:
-    """List all notations in a Rocq statement and how they resolve.
-
-    Helps debug notation ambiguity (e.g., which scope does "+" resolve to?
-    Is "=" Leibniz equality or Qeq?).
-
-    Pass the statement part of a Lemma/Theorem declaration (after the colon).
-    For example, for "Lemma foo : forall n, n + 0 = n", pass
-    statement="forall n, n + 0 = n".
-
-    NOTE: Only works on statements (propositions/types), not arbitrary terms.
-
-    Args:
-        statement: The proposition/type to analyze.
-        preamble: Import lines for context (e.g., "Require Import QArith.").
-        workspace: Workspace directory (default: ROCQ_WORKSPACE env var).
-        timeout: Per-call timeout in seconds for the notation lookup.
-            Default 0 uses ``ROCQ_PET_TIMEOUT`` (env var, default 30).
-            Raise this for statements that require heavy library imports.
-            Clamped to ``ROCQ_QUERY_TIMEOUT_CAP`` (default 300s) so a
-            stray large value cannot park the pet lock indefinitely;
-            when clamping fires the response includes ``clamped_timeout:
-            <cap>`` so the caller can diagnose unexpected timeouts.
-
-    On ``pet_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
-    """
-    resolved = _resolve_tool_envelope(
-        tool="rocq_notations", ctx=ctx, workspace=workspace, timeout=timeout
-    )
-    if not isinstance(resolved, tuple):
-        return resolved
-    workspace, lifespan_state, ws_warning, clamped, effective_timeout = resolved
-
-    result = await run_notations(
-        statement=statement,
-        preamble=preamble,
-        workspace=workspace,
-        lifespan_state=lifespan_state,
-        timeout=effective_timeout,
-    )
-    return _finalize_tool_envelope(result, clamped=clamped, ws_warning=ws_warning)
-
-
-# ---------------------------------------------------------------------------
 # Tool: rocq_start
 # ---------------------------------------------------------------------------
 
@@ -2934,12 +2877,12 @@ async def rocq_health(ctx: Context = None) -> dict[str, Any]:
       (inferred from the resolved ``rocq c`` path), or ``"unknown"``
       (non-opam / unrecognised layout).
     - ``toolchain``: ``{compiler: {path, version}, pet: {path, version,
-      pytanque_importable}}`` — the binaries the server resolves and their
+      pyrocq_importable}}`` — the binaries the server resolves and their
       versions (``None`` when a binary is missing).
     - ``pet``: ``{running, pid}`` — whether the pet subprocess is currently
       live (not spawned by this call).
     - ``warnings``: human-readable notes (missing ``rocq c`` / ``pet`` /
-      pytanque, or a switch that could not be identified).
+      pyrocq, or a switch that could not be identified).
 
     To change switch, see ``rocq_switch`` — and note the caveats there:
     live ``state_id``s and previously-built ``.vo`` artifacts do not carry

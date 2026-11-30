@@ -844,7 +844,7 @@ class TestAssumptionsAvailableInFile:
     async def test_typo_failure_does_not_record_under_rocq_query(self, monkeypatch):
         """When the not_found re-tag fires, ``rocq_diag`` must show only
         the ``rocq_assumptions/not_found`` entry — the underlying live
-        PetanqueError must NOT also appear as ``rocq_query/crashed``.
+        RocqError must NOT also appear as ``rocq_query/crashed``.
 
         Under the auto_record=False contract, ``run_query`` propagates
         the failure dict without pushing into ``recent_errors``; the

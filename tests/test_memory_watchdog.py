@@ -307,11 +307,11 @@ class TestExistingPathsUnaffected:
 
     @pytest.mark.asyncio
     async def test_petanque_error_path_unaffected(self, monkeypatch):
-        """PetanqueError still produces a crashed response, not memory_exhausted."""
+        """RocqError still produces a crashed response, not memory_exhausted."""
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
@@ -322,7 +322,7 @@ class TestExistingPathsUnaffected:
         monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
 
         def fn_raises(pet):
-            raise PetanqueError(1, "Tactic failed")
+            raise RocqError(1, "Tactic failed")
 
         result = await _run_with_pet(fn_raises, lifespan_state, "Op")
         assert result["success"] is False

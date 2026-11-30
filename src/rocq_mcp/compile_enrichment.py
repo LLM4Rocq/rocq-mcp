@@ -3,7 +3,7 @@
 Wraps the compiler-only ``run_compile`` / ``run_compile_file`` from
 :mod:`rocq_mcp.compile` with best-effort PET state capture at the
 error position.  Lives in its own module (not in ``compile.py``) so
-that ``compile.py`` stays free of any pytanque dependency for its
+that ``compile.py`` stays free of any pyrocq dependency for its
 core operation.
 """
 
@@ -161,7 +161,7 @@ async def _capture_compile_error_state(
                 timeout=timeout,
             )
         except Exception:
-            # PetanqueError (or any other exception) escaping capture_position_state
+            # RocqError (or any other exception) escaping capture_position_state
             # is treated as a crash so the caller can surface ``state_capture_status``.
             return {"status": "crashed", "state": None}
     finally:

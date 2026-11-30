@@ -414,6 +414,9 @@ class TestAutoSolveRing:
             "Theorem ring_test : forall x : Z, x * 1 = x.\n"
             "Proof. intros. ring. Qed.\n",
             "ring_test",
+            # ring needs the variables introduced; before Rocq 9.3, intuition
+            # closed the bare goal through its deprecated `auto with *`.
+            preamble_tactics="intros.",
             state=lifespan_state,
         )
         assert result["solved"] is True
@@ -429,6 +432,7 @@ class TestAutoSolveRing:
             "Theorem ring_comm : forall x y : Z, x + y = y + x.\n"
             "Proof. intros. ring. Qed.\n",
             "ring_comm",
+            preamble_tactics="intros.",
             state=lifespan_state,
         )
         assert result["solved"] is True

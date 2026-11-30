@@ -76,24 +76,24 @@ class TestFeedbackCollection:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
+            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     def _setup_state_and_pet(self, fake_run):
         """Helper: create initial state, mock pet, and lifespan_state."""
@@ -205,7 +205,7 @@ class TestFeedbackCollection:
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        PetanqueError = sys.modules["pytanque"].PetanqueError
+        RocqError = sys.modules["pyrocq"].RocqError
 
         call_count = 0
 
@@ -214,9 +214,9 @@ class TestFeedbackCollection:
             call_count += 1
             if call_count == 2:
                 try:
-                    err = PetanqueError(0, "tactic failed")
+                    err = RocqError(0, "tactic failed")
                 except TypeError:
-                    err = PetanqueError()
+                    err = RocqError()
                 err.message = "tactic failed"
                 raise err
             return SimpleNamespace(
@@ -543,23 +543,23 @@ class TestStepMultiFeedback:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
+    def _mock_pyrocq(self):
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
+            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     def _setup_state_and_pet(self, fake_run):
         from types import SimpleNamespace

@@ -196,9 +196,10 @@ def test_build_health_snapshot_schema(monkeypatch):
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "ver")
     monkeypatch.setenv("OPAM_SWITCH_PREFIX", "/h/.opam/myswitch")
     monkeypatch.setenv("OPAMSWITCH", "myswitch")
-    # Make the pytanque import deterministic so `warnings == []` does not
+    monkeypatch.delenv("PYROCQ_SERVER", raising=False)
+    # Make the pyrocq import deterministic so `warnings == []` does not
     # depend on whether the binding happens to be installed in the runner.
-    monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
+    monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
 
     snap = build_health_snapshot({"pet_client": None})
 
@@ -209,9 +210,9 @@ def test_build_health_snapshot_schema(monkeypatch):
     assert snap["switch_is_local"] is False
     assert snap["toolchain"]["compiler"]["path"] == "/sw/bin/rocq"
     assert snap["toolchain"]["compiler"]["version"] == "ver"
-    assert snap["toolchain"]["pet"]["path"] == "/sw/bin/pet"
+    assert snap["toolchain"]["pet"]["path"] == "/sw/bin/pyrocq-server"
     assert snap["pet"] == {"running": False, "pid": None}
-    # rocq c + pet resolved and pytanque importable (it's a dependency).
+    # rocq c + pet resolved and pyrocq importable (it's a dependency).
     assert snap["warnings"] == []
 
 
@@ -528,12 +529,12 @@ def test_binary_version_none_path_skips_subprocess():
     assert health._binary_version(None, ["--version"]) is None
 
 
-def test_build_health_snapshot_pytanque_missing_warns(monkeypatch):
+def test_build_health_snapshot_pyrocq_missing_warns(monkeypatch):
     monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/x/{n}")
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
     monkeypatch.setenv("OPAM_SWITCH_PREFIX", "/h/.opam/x")
     # sys.modules[name] = None makes `import name` raise ImportError.
-    monkeypatch.setitem(sys.modules, "pytanque", None)
+    monkeypatch.setitem(sys.modules, "pyrocq", None)
     snap = build_health_snapshot({"pet_client": None})
-    assert snap["toolchain"]["pet"]["pytanque_importable"] is False
-    assert any("pytanque" in w for w in snap["warnings"])
+    assert snap["toolchain"]["pet"]["pyrocq_importable"] is False
+    assert any("pyrocq" in w for w in snap["warnings"])

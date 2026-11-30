@@ -27,7 +27,7 @@ def _make_toc_element(
     end_char: int = 0,
     children: list[Any] | None = None,
 ) -> SimpleNamespace:
-    """Mimic a pytanque ``TocElement`` enough for the walker to inspect it."""
+    """Mimic a pyrocq ``TocElement`` enough for the walker to inspect it."""
     end_line = end_line if end_line is not None else start_line
     name_obj = SimpleNamespace(v=name) if name is not None else None
     return SimpleNamespace(
@@ -46,8 +46,8 @@ def _toc(elements: list[SimpleNamespace]) -> list[tuple[str | None, list[Any]]]:
     return [(None, elements)]
 
 
-class _FakePetanqueError(Exception):
-    """Stand-in for ``pytanque.PetanqueError`` (only ``.code`` + ``.message``)."""
+class _FakeRocqError(Exception):
+    """Stand-in for ``pyrocq.RocqError`` (only ``.code`` + ``.message``)."""
 
     def __init__(self, message: str, code: int = -32003) -> None:
         super().__init__(message)
@@ -57,25 +57,25 @@ class _FakePetanqueError(Exception):
 
 @pytest.fixture(autouse=True)
 def _patch_petanque_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``from pytanque import PetanqueError`` yield our fake class.
+    """Make ``from pyrocq import RocqError`` yield our fake class.
 
-    The walker imports ``PetanqueError`` lazily inside its functions, so
-    we install a stub ``pytanque`` module in ``sys.modules`` and route
+    The walker imports ``RocqError`` lazily inside its functions, so
+    we install a stub ``pyrocq`` module in ``sys.modules`` and route
     the symbol through it.  This keeps test invariants stable whether or
-    not the real pytanque is installed.
+    not the real pyrocq is installed.
     """
     import sys
 
-    fake_module = SimpleNamespace(PetanqueError=_FakePetanqueError)
-    monkeypatch.setitem(sys.modules, "pytanque", fake_module)
+    fake_module = SimpleNamespace(RocqError=_FakeRocqError)
+    monkeypatch.setitem(sys.modules, "pyrocq", fake_module)
 
 
 @dataclass
 class _MockPet:
-    """Minimal stand-in for a pytanque client.
+    """Minimal stand-in for a pyrocq client.
 
     ``run_handler`` is invoked with ``(state, body, timeout)`` and returns
-    either a new opaque state or raises ``_FakePetanqueError`` to mimic
+    either a new opaque state or raises ``_FakeRocqError`` to mimic
     coq-lsp reporting an error in *body*.
     """
 
@@ -125,7 +125,7 @@ class TestFallbackPaths:
         """When ``pet.toc`` raises, the walker still runs the whole file."""
         source = "Definition x := 1.\n"
         pet = _MockPet(
-            toc_raises=_FakePetanqueError("parse error"),
+            toc_raises=_FakeRocqError("parse error"),
             run_handler=lambda s, b, t: "after",
         )
         errs = collect_file_errors("f.v", source, pet)
@@ -148,7 +148,7 @@ class TestFallbackPaths:
         """If even the root state cannot be obtained, return ``None``."""
         pet = _MockPet(
             toc_result=[],
-            root_state=_FakePetanqueError("init failed"),
+            root_state=_FakeRocqError("init failed"),
             run_handler=lambda s, b, t: s,
         )
         assert collect_file_errors("f.v", "Definition x := 1.", pet) is None
@@ -179,7 +179,7 @@ class TestAttribution:
 
         def handler(state: Any, body: str, t: Any) -> Any:
             if "t2" in body:
-                raise _FakePetanqueError("Cannot solve goal False")
+                raise _FakeRocqError("Cannot solve goal False")
             return "ok"
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
@@ -203,7 +203,7 @@ class TestAttribution:
         elements = [_make_toc_element("t", "Theorem", 0)]
 
         def handler(state: Any, body: str, t: Any) -> Any:
-            raise _FakePetanqueError("bad1 not a tactic")
+            raise _FakeRocqError("bad1 not a tactic")
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pet)
@@ -230,7 +230,7 @@ class TestBounds:
         source = "\n".join(source_lines) + "\n"
 
         def handler(state: Any, body: str, t: Any) -> Any:
-            raise _FakePetanqueError("False not provable")
+            raise _FakeRocqError("False not provable")
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pet, max_errors=5)
@@ -256,7 +256,7 @@ class TestBounds:
         assert observed == [7, 7]
 
     def test_timeout_shaped_error_recorded_and_walk_continues(self) -> None:
-        """A timeout-shaped PetanqueError on chunk 1 should produce one
+        """A timeout-shaped RocqError on chunk 1 should produce one
         ProofError, then the walker must continue with chunk 2."""
         elements = [
             _make_toc_element("t1", "Theorem", 0),
@@ -266,7 +266,7 @@ class TestBounds:
 
         def handler(state: Any, body: str, t: Any) -> Any:
             if "t1" in body:
-                raise _FakePetanqueError("Tactic timeout", code=-32003)
+                raise _FakeRocqError("Tactic timeout", code=-32003)
             return "ok"
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
@@ -299,7 +299,7 @@ class TestResume:
 
         def handler(state: Any, body: str, t: Any) -> Any:
             if "t1" in body or "t3" in body:
-                raise _FakePetanqueError(f"err in {'t1' if 't1' in body else 't3'}")
+                raise _FakeRocqError(f"err in {'t1' if 't1' in body else 't3'}")
             return "ok"
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
@@ -318,10 +318,10 @@ class TestResume:
         source = "Theorem t1 : True.\nProof. trivial. Qed.\nTheorem t2 : True.\nProof. trivial. Qed.\n"
 
         def handler(state: Any, body: str, t: Any) -> Any:
-            raise _FakePetanqueError(f"err in {body.splitlines()[0]}")
+            raise _FakeRocqError(f"err in {body.splitlines()[0]}")
 
         def resume_handler(file: str, line: int, char: int) -> Any:
-            raise _FakePetanqueError("resume failed")
+            raise _FakeRocqError("resume failed")
 
         pet = _MockPet(
             toc_result=_toc(elements),
@@ -356,7 +356,7 @@ class TestTopLevelCascade:
         def handler(state: Any, body: str, t: Any) -> Any:
             # Everything fails (the Require, then every cascade); the walk
             # must stop at the top-level failure regardless.
-            raise _FakePetanqueError("Unable to locate library does_not_exist")
+            raise _FakeRocqError("Unable to locate library does_not_exist")
 
         pet = _MockPet(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pet)
@@ -405,7 +405,7 @@ class TestChunkBuilder:
         source = "Require Import Arith.\n"
 
         def handler(state: Any, body: str, t: Any) -> Any:
-            raise _FakePetanqueError("Cannot find Arith")
+            raise _FakeRocqError("Cannot find Arith")
 
         pet = _MockPet(toc_result=[], run_handler=handler)
         errs = collect_file_errors("f.v", source, pet)

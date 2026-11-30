@@ -2817,7 +2817,7 @@ class TestSharedDefsIntegration:
     """Test the shared-defs verification template against real rocq c.
 
     These tests exercise the Phase 2 template builder + rocq c compilation
-    directly, without requiring pytanque (no ctx needed).
+    directly, without requiring pyrocq (no ctx needed).
     """
 
     async def test_shared_defs_template_compiles_with_inductive(self):
@@ -2877,7 +2877,7 @@ class TestSharedDefsIntegration:
             problem_statement=problem,
             workspace=str(workspace),
         )
-        # Without pytanque ctx, Phase 2 cannot run.  Phase 1 fails due to
+        # Without pyrocq ctx, Phase 2 cannot run.  Phase 1 fails due to
         # type unification across Module M.  Phase 3 succeeds (direct compilation).
         assert result["success"] is True
         assert result["verification_method"] == "direct"

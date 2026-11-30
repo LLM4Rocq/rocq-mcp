@@ -752,7 +752,7 @@ class TestForceRestart(_MockPetBase):
 
 
 def _make_toc_elem(name: str, detail: str = "Theorem", line: int = 0):
-    """Mimic pytanque's TocElement for tests."""
+    """Mimic pyrocq's TocElement for tests."""
     from types import SimpleNamespace
 
     return SimpleNamespace(
@@ -768,17 +768,17 @@ def _make_toc_elem(name: str, detail: str = "Theorem", line: int = 0):
 
 
 def _make_failing_pet(toc_return):
-    """Build a MagicMock pet whose ``start`` raises ``PetanqueError`` and
+    """Build a MagicMock pet whose ``start`` raises ``RocqError`` and
     whose ``toc`` returns *toc_return*.
     """
     from unittest.mock import MagicMock
-    from pytanque import PetanqueError
+    from pyrocq import RocqError
 
     mock_pet = MagicMock()
     mock_pet.process = MagicMock()
     mock_pet.process.poll.return_value = None
     mock_pet._own_pgrp = False
-    mock_pet.start.side_effect = PetanqueError(1, "Reference not found.")
+    mock_pet.start.side_effect = RocqError(1, "Reference not found.")
     mock_pet.toc.return_value = toc_return
     return mock_pet
 

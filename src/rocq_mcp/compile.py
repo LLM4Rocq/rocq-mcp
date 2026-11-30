@@ -1,9 +1,9 @@
 """Rocq MCP Server — compiler-based tools (compile, verify).
 
 This module contains the implementation of all tools that use the rocq c
-binary directly (no pytanque dependency for core operation).  The
+binary directly (no pyrocq dependency for core operation).  The
 ``_extract_problem_structure`` helper used by Phase 2 verification is
-the one exception — it uses pytanque via ``_run_with_pet``.
+the one exception — it uses pyrocq via ``_run_with_pet``.
 """
 
 from __future__ import annotations
@@ -357,7 +357,7 @@ def _parse_compiler_error_positions(
     """Parse rocq c stderr into structured error positions.
 
     rocq c uses 1-based lines, 0-based characters.
-    Returns 0-based line numbers (for pytanque compatibility).
+    Returns 0-based line numbers (for pyrocq compatibility).
 
     The regex matches both ``Error:`` and ``Warning:`` diagnostics; when
     ``include_warnings=False``, ``Warning:`` entries are filtered out so
@@ -1249,7 +1249,7 @@ def _deduplicate_toc_elements(all_elements: list[Any]) -> list[Any]:
 def _toc_result_to_problem_structure(
     toc_result: Any, problem_statement: str
 ) -> ProblemStructure | None:
-    """Pure transformation from pytanque toc output to a ``ProblemStructure``.
+    """Pure transformation from pyrocq toc output to a ``ProblemStructure``.
 
     Flattens / dedupes the toc tree, classifies each element, extracts
     source text per definition, and computes the preamble (everything
@@ -1343,7 +1343,7 @@ async def _extract_problem_structure(
     workspace: str,
     lifespan_state: dict[str, Any],
 ) -> ProblemStructure | dict[str, Any] | None:
-    """Extract the structure of a problem statement using pytanque toc.
+    """Extract the structure of a problem statement using pyrocq toc.
 
     Writes the problem_statement to a temp file, runs toc under the pet
     lock, releases the lock, then transforms the toc result into a
@@ -1375,12 +1375,12 @@ async def _extract_problem_structure(
             tmp_path = f.name
         _temp_files.append(tmp_path)
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            PetanqueError = Exception  # type: ignore[assignment,misc]
+            RocqError = Exception  # type: ignore[assignment,misc]
         try:
             return pet.toc(tmp_path)
-        except (PetanqueError, OSError):
+        except (RocqError, OSError):
             return None
         finally:
             _server._cleanup_compiler_artifacts(tmp_path)

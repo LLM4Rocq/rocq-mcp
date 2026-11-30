@@ -1,6 +1,6 @@
 """Chunked pet.run multi-error walker.
 
-Given a Rocq source file and an open pet (pytanque) client, walks the file
+Given a Rocq source file and an open pet (pyrocq) client, walks the file
 incrementally using ``pet.get_root_state`` + chunked ``pet.run``, attributing
 each error to its surrounding proof when possible.  The walk is fail-fast at
 the top level: it stops at the first inter-chunk / whole-file error (see
@@ -8,9 +8,9 @@ the top level: it stops at the first inter-chunk / whole-file error (see
 broken ``Require`` / ``Import`` / ``Notation``.
 
 The module is intentionally self-contained: it imports nothing from the
-rest of ``rocq_mcp``. ``pytanque`` is also optional — the ``PetanqueError``
+rest of ``rocq_mcp``. ``pyrocq`` is also optional — the ``RocqError``
 type is imported lazily inside :func:`collect_file_errors` so this module
-loads cleanly in environments without pytanque.
+loads cleanly in environments without pyrocq.
 
 Public surface:
     - :class:`ProofError`
@@ -97,19 +97,19 @@ def _split_into_lines(source: str) -> list[str]:
 def _safe_toc(pet: Any, file: str) -> list[Any] | None:
     """Run ``pet.toc(file)``, returning ``None`` on any expected failure.
 
-    The two failure modes observed in practice are :class:`PetanqueError`
+    The two failure modes observed in practice are :class:`RocqError`
     (parse failures inside coq-lsp) and :class:`TypeError` (raised by
-    pytanque itself when the response cannot be unpacked into the typed
+    pyrocq itself when the response cannot be unpacked into the typed
     structure).
     """
     try:
-        from pytanque import PetanqueError  # type: ignore[import-not-found]
-    except ImportError:  # pragma: no cover - exercised only without pytanque
-        PetanqueError = ()  # type: ignore[assignment]
+        from pyrocq import RocqError  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover - exercised only without pyrocq
+        RocqError = ()  # type: ignore[assignment]
 
     try:
         return pet.toc(file)
-    except PetanqueError:
+    except RocqError:
         return None
     except TypeError:
         return None
@@ -287,10 +287,10 @@ def collect_file_errors(
     own chunk and does not stop the walk).
     """
     try:
-        from pytanque import PetanqueError  # type: ignore[import-not-found]
+        from pyrocq import RocqError  # type: ignore[import-not-found]
     except ImportError:  # pragma: no cover
 
-        class PetanqueError(Exception):  # type: ignore[no-redef]
+        class RocqError(Exception):  # type: ignore[no-redef]
             code: int = -32003
             message: str = ""
 
@@ -309,7 +309,7 @@ def collect_file_errors(
         return None
 
     errors: list[ProofError] = []
-    # pytanque expects ``int`` seconds for the timeout kwarg; coerce when the
+    # pyrocq expects ``int`` seconds for the timeout kwarg; coerce when the
     # caller's float is >= 1 to avoid the binding's TypeError, otherwise pass
     # the sub-second float verbatim (the binding tolerates floats < 1).
     timeout_arg = int(per_call_timeout) if per_call_timeout >= 1 else per_call_timeout
@@ -320,7 +320,7 @@ def collect_file_errors(
             continue
         try:
             state = pet.run(state, body, timeout=timeout_arg)
-        except PetanqueError as e:
+        except RocqError as e:
             code = getattr(e, "code", -32003)
             message = getattr(e, "message", "") or str(e)
             errors.append(

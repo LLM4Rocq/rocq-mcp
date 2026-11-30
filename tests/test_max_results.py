@@ -28,7 +28,7 @@ def _patch_pet_boundary(monkeypatch):
     class MockPet:
         def __init__(self):
             # ``_pet_alive`` consults pet.process.poll() inside the
-            # PetanqueError handler, so the mock must expose it.
+            # RocqError handler, so the mock must expose it.
             self.process = SimpleNamespace(poll=lambda: None)
             self._feedback = [(0, f"result_{i}") for i in range(20)]
 

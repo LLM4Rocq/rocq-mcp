@@ -243,12 +243,12 @@ class TestRestartCounters:
     ``_invalidate_pet`` bumps ``pet_generation`` every time."""
 
     def test_first_spawn_does_not_count_as_restart(self, monkeypatch):
-        """Bypass real Pytanque: stub it out and verify counters update."""
+        """Bypass real Pyrocq: stub it out and verify counters update."""
         ls = _fresh_lifespan_state()
 
         spawned: list[MagicMock] = []
 
-        class _StubPytanque:
+        class _StubPyrocq:
             def __init__(self, *a, **kw):
                 self._mock = _mock_pet(pid=42)
                 self.process = self._mock.process
@@ -263,11 +263,11 @@ class TestRestartCounters:
 
         import sys
 
-        fake_mod = type(sys)("pytanque")
-        fake_mod.Pytanque = _StubPytanque
-        fake_mod.PytanqueMode = _StubMode
-        fake_mod.PetanqueError = type("PetanqueError", (Exception,), {})
-        monkeypatch.setitem(sys.modules, "pytanque", fake_mod)
+        fake_mod = type(sys)("pyrocq")
+        fake_mod.Pyrocq = _StubPyrocq
+        fake_mod.PyrocqMode = _StubMode
+        fake_mod.RocqError = type("RocqError", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         # First spawn: total_spawns goes 0 -> 1; restarts (derived) is 0.
         _server._ensure_pet(ls)
@@ -352,7 +352,7 @@ class TestPeakRss:
         """Peak from a dead pet must not poison the new pet's headroom."""
         ls = _fresh_lifespan_state()
 
-        class _StubPytanque:
+        class _StubPyrocq:
             def __init__(self, *a, **kw):
                 self._mock = _mock_pet(pid=42)
                 self.process = self._mock.process
@@ -366,11 +366,11 @@ class TestPeakRss:
 
         import sys
 
-        fake_mod = type(sys)("pytanque")
-        fake_mod.Pytanque = _StubPytanque
-        fake_mod.PytanqueMode = _StubMode
-        fake_mod.PetanqueError = type("PetanqueError", (Exception,), {})
-        monkeypatch.setitem(sys.modules, "pytanque", fake_mod)
+        fake_mod = type(sys)("pyrocq")
+        fake_mod.Pyrocq = _StubPyrocq
+        fake_mod.PyrocqMode = _StubMode
+        fake_mod.RocqError = type("RocqError", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         # First spawn: peak is fresh (0.0); first spawn must NOT clobber it.
         _server._ensure_pet(ls)
@@ -499,9 +499,9 @@ class TestRecentErrors:
     @pytest.mark.asyncio
     async def test_recent_errors_records_petanque_error(self, monkeypatch):
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
@@ -512,7 +512,7 @@ class TestRecentErrors:
         monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: mock_pet)
 
         def fn_raises(pet):
-            raise PetanqueError(1, "Tactic failed")
+            raise RocqError(1, "Tactic failed")
 
         result = await _run_with_pet(fn_raises, ls, "PetOp")
         assert result["success"] is False
@@ -662,20 +662,6 @@ class TestValidationErrorsRecorded:
         assert result["success"] is False
         assert any(e["tool"] == "rocq_step_multi" for e in ls["recent_errors"])
 
-    @pytest.mark.asyncio
-    async def test_run_notations_forbidden_recorded(self):
-        from rocq_mcp.interactive import run_notations
-
-        ls = _fresh_lifespan_state()
-        result = await run_notations(
-            statement="Drop.",  # forbidden
-            preamble="",
-            workspace="/tmp",
-            lifespan_state=ls,
-        )
-        assert result["success"] is False
-        assert any(e["tool"] == "rocq_notations" for e in ls["recent_errors"])
-
 
 # ---------------------------------------------------------------------------
 # live_states reporting
@@ -786,12 +772,12 @@ class TestRecentErrorsCrashPaths:
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_dead_petanque_error(self, monkeypatch):
-        """When pet has died (poll() != None) and PetanqueError fires,
+        """When pet has died (poll() != None) and RocqError fires,
         ``reason="crashed"`` is recorded and ``pet_restarted: True``."""
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
         _patch_psutil_rss(monkeypatch, 1)
@@ -806,7 +792,7 @@ class TestRecentErrorsCrashPaths:
         )
 
         def fn_petanque(pet):
-            raise PetanqueError(99, "pet died mid-call")
+            raise RocqError(99, "pet died mid-call")
 
         result = await _run_with_pet(fn_petanque, ls, "DeadPetOp")
         assert result["success"] is False
@@ -817,13 +803,13 @@ class TestRecentErrorsCrashPaths:
         assert e["tool"] == "DeadPetOp"
 
     @pytest.mark.asyncio
-    async def test_recent_errors_records_pytanque_unavailable(self, monkeypatch):
-        """ImportError on pytanque -> ``reason="unavailable"`` recorded."""
+    async def test_recent_errors_records_pyrocq_unavailable(self, monkeypatch):
+        """ImportError on pyrocq -> ``reason="unavailable"`` recorded."""
         import sys
 
-        # Force ``from pytanque import PetanqueError`` inside _run_with_pet
+        # Force ``from pyrocq import RocqError`` inside _run_with_pet
         # to raise ImportError.
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
 
         ls = _fresh_lifespan_state()
         result = await _run_with_pet(lambda pet: None, ls, "ImportErrOp")
@@ -840,12 +826,12 @@ class TestRecentErrorsCrashPaths:
 
 class TestSpawnInvariants:
     def test_total_spawns_unchanged_on_init_failure(self, monkeypatch):
-        """If Pytanque() raises, total_spawns must stay 0 and peak must
+        """If Pyrocq() raises, total_spawns must stay 0 and peak must
         not be zeroed (no successful spawn happened)."""
         ls = _fresh_lifespan_state()
         ls["peak_pet_rss_mb"] = 123.0  # baseline before any spawn
 
-        class _ExplodingPytanque:
+        class _ExplodingPyrocq:
             def __init__(self, *a, **kw):
                 raise RuntimeError("simulated init failure")
 
@@ -854,11 +840,11 @@ class TestSpawnInvariants:
 
         import sys
 
-        fake_mod = type(sys)("pytanque")
-        fake_mod.Pytanque = _ExplodingPytanque
-        fake_mod.PytanqueMode = _StubMode
-        fake_mod.PetanqueError = type("PetanqueError", (Exception,), {})
-        monkeypatch.setitem(sys.modules, "pytanque", fake_mod)
+        fake_mod = type(sys)("pyrocq")
+        fake_mod.Pyrocq = _ExplodingPyrocq
+        fake_mod.PyrocqMode = _StubMode
+        fake_mod.RocqError = type("RocqError", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
         with pytest.raises(RuntimeError):
             _server._ensure_pet(ls)

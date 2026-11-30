@@ -1,7 +1,7 @@
 """Tests for the rocq_toc tool.
 
-Since rocq_toc requires pytanque (pet subprocess), these tests use mocks
-for the pytanque client. The formatting logic is tested as a pure function.
+Since rocq_toc requires pyrocq (pet subprocess), these tests use mocks
+for the pyrocq client. The formatting logic is tested as a pure function.
 
 Tests are grouped into:
 - TestFormatTocElementsReal: tests that call _format_toc_elements from server.py
@@ -24,7 +24,7 @@ from tests.conftest import make_lifespan_state
 
 
 def _make_toc_element(name, detail, kind=0, start_line=0, children=None):
-    """Create a SimpleNamespace mimicking pytanque's TocElement."""
+    """Create a SimpleNamespace mimicking pyrocq's TocElement."""
     return SimpleNamespace(
         name=SimpleNamespace(v=name),
         detail=detail,

@@ -212,14 +212,14 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
     """
     compiler = _server._compiler_argv()
     compiler_path = _resolve_binary(compiler[0])
-    pet_path = _resolve_binary("pet")
+    pet_path = _resolve_binary(os.environ.get("PYROCQ_SERVER") or "pyrocq-server")
 
     try:
-        import pytanque  # noqa: F401
+        import pyrocq  # noqa: F401
 
-        pytanque_importable = True
+        pyrocq_importable = True
     except ImportError:
-        pytanque_importable = False
+        pyrocq_importable = False
 
     client = lifespan_state.get("pet_client")
     pet_running = client is not None and getattr(client, "process", None) is not None
@@ -235,12 +235,12 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
         )
     if pet_path is None:
         warnings.append(
-            "`pet` not found on PATH — interactive tools and proof-state "
+            "`pyrocq-server` not found (PATH / PYROCQ_SERVER) — interactive tools and proof-state "
             'enrichment will return reason="unavailable".'
         )
-    if not pytanque_importable:
+    if not pyrocq_importable:
         warnings.append(
-            "the pytanque Python binding is not importable — interactive "
+            "the pyrocq Python binding is not importable — interactive "
             'tools will return reason="unavailable".'
         )
     if switch["switch_source"] == "unknown":
@@ -250,7 +250,7 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
         )
 
     # "ok" = the server can do its core job: rocq c resolves.  Interactive
-    # capability (pet + pytanque) is reported separately so a compiler-only
+    # capability (pet + pyrocq) is reported separately so a compiler-only
     # deployment still reads as healthy.
     ok = compiler_path is not None
 
@@ -270,7 +270,7 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
             "pet": {
                 "path": pet_path,
                 "version": _binary_version(pet_path, ["--version"]),
-                "pytanque_importable": pytanque_importable,
+                "pyrocq_importable": pyrocq_importable,
             },
         },
         "pet": {"running": pet_running, "pid": pet_pid},

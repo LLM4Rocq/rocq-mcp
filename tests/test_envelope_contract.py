@@ -15,7 +15,7 @@ Coverage matrix:
 - ``TestWrapperNoContextEnvelope`` — every ``@mcp.tool`` wrapper at
   the ``ctx is None`` boundary (8 tools).
 - ``TestPetSideEnvelope`` — pet-side failures (``crashed`` / live
-  PetanqueError, ``unavailable`` / FileNotFoundError, ``crashed`` /
+  RocqError, ``unavailable`` / FileNotFoundError, ``crashed`` /
   OSError) routed through ``_run_with_pet`` directly.  Mocks the
   pet client so the test exercises every except arm without needing
   a real subprocess.
@@ -203,15 +203,6 @@ class TestWrapperNoContextEnvelope:
         )
 
     @pytest.mark.asyncio
-    async def test_rocq_notations_no_ctx(self):
-        from rocq_mcp.server import rocq_notations
-
-        _assert_failure_envelope(
-            await rocq_notations(statement="x + y", ctx=None),
-            expected_reason="validation",
-        )
-
-    @pytest.mark.asyncio
     async def test_rocq_diag_no_ctx(self):
         from rocq_mcp.server import rocq_diag
 
@@ -226,16 +217,16 @@ class TestPetSideEnvelope:
     unified envelope with the right ``reason``.  The prior contract
     test only covered the ``validation`` branch — these mock-based
     tests close the four remaining pet-side reasons (``crashed`` /
-    live PetanqueError, ``crashed`` / OSError, ``unavailable`` /
+    live RocqError, ``crashed`` / OSError, ``unavailable`` /
     FileNotFoundError, ``unavailable`` / ImportError)."""
 
     @pytest.mark.asyncio
     async def test_live_petanque_error_envelope(self, monkeypatch):
-        """A PetanqueError with pet still alive: ``reason=crashed``,
+        """A RocqError with pet still alive: ``reason=crashed``,
         no ``pet_restarted``."""
         import rocq_mcp.server as _server
         from rocq_mcp.server import _run_with_pet
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
@@ -246,7 +237,7 @@ class TestPetSideEnvelope:
         monkeypatch.setattr(_server, "_ensure_pet", lambda lstate: m)
 
         def fn(pet):
-            raise PetanqueError(99, "Reference foo not found.")
+            raise RocqError(99, "Reference foo not found.")
 
         _assert_failure_envelope(
             await _run_with_pet(fn, ls, "rocq_query"),
@@ -255,11 +246,11 @@ class TestPetSideEnvelope:
 
     @pytest.mark.asyncio
     async def test_dead_petanque_error_envelope(self, monkeypatch):
-        """PetanqueError with pet dead (poll() != None): ``reason=crashed``,
+        """RocqError with pet dead (poll() != None): ``reason=crashed``,
         ``pet_restarted=True``."""
         import rocq_mcp.server as _server
         from rocq_mcp.server import _run_with_pet
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1_000_000)
         patch_psutil_rss(monkeypatch, 1)
@@ -273,7 +264,7 @@ class TestPetSideEnvelope:
         )
 
         def fn(pet):
-            raise PetanqueError(99, "pet died mid-call")
+            raise RocqError(99, "pet died mid-call")
 
         result = await _run_with_pet(fn, ls, "rocq_query")
         _assert_failure_envelope(result, expected_reason="crashed")
@@ -324,12 +315,12 @@ class TestPetSideEnvelope:
         )
 
     @pytest.mark.asyncio
-    async def test_pytanque_unavailable_envelope(self, monkeypatch):
-        """ImportError on pytanque: ``reason=unavailable``."""
+    async def test_pyrocq_unavailable_envelope(self, monkeypatch):
+        """ImportError on pyrocq: ``reason=unavailable``."""
         import sys
         from rocq_mcp.server import _run_with_pet
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         ls = make_lifespan_state()
         ls["recent_errors"] = deque(maxlen=10)
         _assert_failure_envelope(

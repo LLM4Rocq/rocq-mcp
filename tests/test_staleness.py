@@ -269,20 +269,20 @@ class TestStalenessInRunCheck:
         _srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
-        if "pytanque" in sys.modules:
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
+            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     @pytest.mark.asyncio
     async def test_stale_warning_in_success_response(self):
@@ -319,15 +319,15 @@ class TestStalenessInRunCheck:
         """run_check error result should also include stale_warning."""
         import rocq_mcp.server as _srv
         import rocq_mcp.interactive as _int
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         mock_pet = MagicMock()
         mock_pet.process = MagicMock()
         mock_pet.process.poll.return_value = None
         try:
-            err = PetanqueError(0, "No such tactic.")
+            err = RocqError(0, "No such tactic.")
         except TypeError:
-            err = PetanqueError()
+            err = RocqError()
             err.message = "No such tactic."
         mock_pet.run.side_effect = err
         mock_pet.complete_goals.return_value = SimpleNamespace(

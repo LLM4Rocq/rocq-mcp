@@ -1,6 +1,6 @@
 """Rocq MCP Server — interactive proof tools (start, check, step_multi, query, toc, notations).
 
-This module contains the implementation of all tools that use the pytanque
+This module contains the implementation of all tools that use the pyrocq
 (pet) subprocess for interactive proof exploration.  All functions accept
 a ``lifespan_state`` dict instead of a FastMCP ``Context`` so they can be
 tested without the MCP framework.
@@ -13,7 +13,7 @@ Tools:
   read-only exploration
 
 Infrastructure:
-- **Import cache** — ``_get_or_create_import_state`` caches the pytanque
+- **Import cache** — ``_get_or_create_import_state`` caches the pyrocq
   State after running import commands, skipping re-processing on repeated calls.
 - **State table** — ``_state_table`` stores all proof states with integer
   IDs, enabling tree-shaped exploration via ``from_state=N``.
@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 try:
-    from pytanque import PetanqueError as _PetanqueError
-except ImportError:  # pragma: no cover - pytanque optional
-    _PetanqueError = None  # type: ignore[assignment, misc]
+    from pyrocq import RocqError as _RocqError
+except ImportError:  # pragma: no cover - pyrocq optional
+    _RocqError = None  # type: ignore[assignment, misc]
 
 from rocq_mcp.verify import _check_forbidden_commands
 
@@ -74,7 +74,7 @@ def _truncate_result(text: str, max_length: int) -> str:
 
 
 def _extract_feedback(state: Any, *, include_warnings: bool = True) -> str | None:
-    """Extract non-empty feedback from a pytanque State, joined as a string.
+    """Extract non-empty feedback from a pyrocq State, joined as a string.
 
     Returns *None* when there is nothing to report.  When
     ``include_warnings=False``, drops entries at LSP Warning severity
@@ -188,7 +188,7 @@ _MAX_IMPORT_CACHE_SIZE: int = 10
 
 @dataclass
 class _CachedImportContext:
-    """Cached pytanque State after running a set of import commands."""
+    """Cached pyrocq State after running a set of import commands."""
 
     state: Any
     imports_hash: str
@@ -206,7 +206,7 @@ def _get_or_create_import_state(
     import_commands: list[str],
     lifespan_state: dict[str, Any],
 ) -> Any:
-    """Return a cached post-import pytanque State, creating if needed.
+    """Return a cached post-import pyrocq State, creating if needed.
 
     Writes all *import_commands* to a cache ``.v`` file so that coq-lsp
     processes them natively, then calls ``get_state_at_pos`` at the end
@@ -265,7 +265,7 @@ def _get_file_end_state(
     workspace: str,
     lifespan_state: dict[str, Any],
 ) -> Any:
-    """Get pytanque State at end of a ``.v`` file (all definitions in scope).
+    """Get pyrocq State at end of a ``.v`` file (all definitions in scope).
 
     Resolves the file path, validates workspace containment, sets the
     workspace, counts lines, and calls ``pet.get_state_at_pos`` past the
@@ -318,7 +318,7 @@ _MAX_STATES: int = int(os.environ.get("ROCQ_MAX_STATES", "1000"))
 class _StateEntry:
     """A proof state stored in the state table."""
 
-    state: Any  # pytanque State
+    state: Any  # pyrocq State
     file: str
     theorem: str
     workspace: str
@@ -828,7 +828,7 @@ async def run_assumptions(
         #   * reason == "crashed" *and* ``pet_restarted`` is True (the
         #     pet process actually died — see ``_run_with_pet``).
         # A bare ``reason == "crashed"`` without ``pet_restarted`` is a
-        # live PetanqueError (typically a Coq "Reference X not found"
+        # live RocqError (typically a Coq "Reference X not found"
         # error from a typo'd theorem name) — exactly the case the
         # enrichment exists to help with, so we DO run it.
         reason = query_result.get("reason")
@@ -1089,7 +1089,7 @@ _DEFAULT_TOC_LIMIT: int = 500
 #
 # ``"crashed"`` is intentionally listed here for the *transport* sense
 # (pet process died, indicated by ``pet_restarted: True``).  It is also
-# the reason ``_run_with_pet`` records for a *live* PetanqueError —
+# the reason ``_run_with_pet`` records for a *live* RocqError —
 # typically a Coq error such as ``Reference foo not found.`` — where
 # enrichment IS useful.  The runtime gate (in ``run_assumptions``)
 # treats those two cases differently using ``pet_restarted``.
@@ -1255,96 +1255,6 @@ async def run_toc(
 
 
 # ---------------------------------------------------------------------------
-# Tool: rocq_notations
-# ---------------------------------------------------------------------------
-
-
-async def run_notations(
-    statement: str,
-    preamble: str,
-    workspace: str,
-    lifespan_state: dict[str, Any],
-    *,
-    timeout: float | None = None,
-) -> dict[str, Any]:
-    """Core implementation of rocq_notations (testable without FastMCP Context).
-
-    ``timeout`` (when not ``None``) is forwarded to :func:`_run_with_pet`;
-    otherwise the helper falls back to ``lifespan_state["pet_timeout"]``.
-    Caller (the MCP wrapper) is expected to apply ``ROCQ_QUERY_TIMEOUT_CAP``.
-    """
-    forbidden = _check_forbidden_commands(statement)
-    if forbidden:
-        return _server._fail(lifespan_state, "rocq_notations", forbidden)
-    forbidden = _check_forbidden_commands(preamble)
-    if forbidden:
-        return _server._fail(lifespan_state, "rocq_notations", forbidden)
-
-    _temp_files: list[str] = []
-
-    def _do_notations(pet: Any) -> dict[str, Any]:
-        _server._set_workspace_if_needed(pet, workspace, lifespan_state)
-        ws = str(Path(workspace).resolve())
-
-        preamble_text = preamble.strip()
-        dummy_source = (
-            f"{preamble_text}\n" "Lemma _rocq_mcp_dummy : True. Proof. exact I. Qed.\n"
-        )
-
-        with tempfile.NamedTemporaryFile(
-            suffix=".v",
-            mode="w",
-            delete=False,
-            dir=str(ws),
-        ) as f:
-            f.write(dummy_source)
-            f.flush()
-            dummy_path = Path(f.name)
-        _temp_files.append(str(dummy_path))
-        try:
-            state = pet.start(str(dummy_path), "_rocq_mcp_dummy")
-
-            # Construct the full Lemma declaration for pytanque
-            full_statement = f"Lemma _rocq_mcp_notation_check : {statement}."
-            notations = pet.list_notations_in_statement(state, full_statement)
-
-            if not notations:
-                return {
-                    "success": True,
-                    "output": "No notations found in statement.",
-                }
-
-            lines = ["Notations found in statement:"]
-            for ni in notations:
-                scope_str = f"  (scope: {ni.scope})" if ni.scope else ""
-                # Use path or secpath for module provenance
-                module = ni.path or ni.secpath or "unknown"
-                lines.append(f'  "{ni.notation}"  ->  {module}{scope_str}')
-
-            output = "\n".join(lines)
-            if len(output) > _MAX_QUERY_OUTPUT:
-                output = (
-                    output[:_MAX_QUERY_OUTPUT]
-                    + f"\n... (truncated, {len(output)} total chars)"
-                )
-            return {"success": True, "output": output}
-        finally:
-            _server._cleanup_compiler_artifacts(str(dummy_path))
-
-    def _on_timeout() -> None:
-        for p in _temp_files:
-            _server._cleanup_compiler_artifacts(p)
-
-    return await _server._run_with_pet(
-        _do_notations,
-        lifespan_state,
-        "rocq_notations",
-        on_timeout=_on_timeout,
-        timeout=timeout,
-    )
-
-
-# ---------------------------------------------------------------------------
 # Tool: rocq_start
 # ---------------------------------------------------------------------------
 
@@ -1429,7 +1339,7 @@ def _build_theorem_start_result(
         # list so the agent can fuzzy-match without a separate tool call.
         # If pet died, re-raise so ``_run_with_pet`` reports
         # ``pet_restarted=True`` to the client.
-        if _PetanqueError is not None and isinstance(e, _PetanqueError):
+        if _RocqError is not None and isinstance(e, _RocqError):
             if not _server._pet_alive(lifespan_state.get("pet_client")):
                 raise
             try:
@@ -1689,10 +1599,10 @@ def _run_one_check_command(
     failure ``failure_dict`` is the fully assembled envelope ready for
     the driver to return verbatim, ``new_state`` is the pre-call
     ``state`` and ``new_state_id`` is ``prev_state_id``.  When the pet
-    process itself died the underlying :class:`PetanqueError` is
+    process itself died the underlying :class:`RocqError` is
     re-raised so ``_run_with_pet`` can surface ``pet_restarted=True``.
     """
-    from pytanque import PetanqueError
+    from pyrocq import RocqError
 
     try:
         if _is_timeout_eligible(cmd) and timeout >= 1:
@@ -1726,7 +1636,7 @@ def _run_one_check_command(
             vo_epoch=entry.vo_epoch,
         )
         return new_state, new_state_id, feedback_entry, None
-    except PetanqueError as e:
+    except RocqError as e:
         if not _server._pet_alive(lifespan_state.get("pet_client")):
             raise
         _server._record_error(
@@ -1903,7 +1813,7 @@ async def run_check(
 
     def _execute(pet: Any) -> dict[str, Any]:
         try:
-            import pytanque  # noqa: F401
+            import pyrocq  # noqa: F401
         except ImportError:
             return {
                 "success": False,
@@ -2052,7 +1962,7 @@ async def run_step_multi(
 
     def _execute(pet: Any) -> dict[str, Any]:
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
             return {
                 "success": False,
@@ -2117,14 +2027,14 @@ async def run_step_multi(
                 depth = _focus_depth(complete)
                 if depth is not None:
                     entry_dict["focus_depth"] = depth
-            except PetanqueError as e:
+            except RocqError as e:
                 # If pet died, re-raise so outer handler detects it.
                 if not _server._pet_alive(lifespan_state.get("pet_client")):
                     raise
                 # Tag the same reason rocq_check uses for mid-batch
                 # failures so an agent dispatcher can treat per-tactic
                 # entries with a uniform key.  The tactic was rejected
-                # by Coq (live PetanqueError, pet still alive) — not a
+                # by Coq (live RocqError, pet still alive) — not a
                 # transport-level crash.
                 entry_dict["success"] = False
                 entry_dict["reason"] = "tactic_failed"

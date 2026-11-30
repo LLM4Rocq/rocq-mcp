@@ -45,14 +45,16 @@ class TestMemoryWatchdogRealPet:
         # Cap pet RSS at 1 MB.  A real pet uses tens of MB even idle, so
         # the watchdog must fire on the first sample.
         monkeypatch.setattr(_server, "ROCQ_MAX_PET_RSS_MB", 1)
-        # Speed up watchdog poll so it samples within the call budget.
-        monkeypatch.setattr(_server, "_MEMORY_WATCHDOG_INTERVAL", 0.05)
+        # Poll fast enough to sample while the call runs: the backend may
+        # start and answer within a few tens of milliseconds (spawning the
+        # server alone takes ~30 ms), so a 50 ms interval can miss it.
+        monkeypatch.setattr(_server, "_MEMORY_WATCHDOG_INTERVAL", 0.005)
 
         ls = make_lifespan_state(pet_timeout=10.0)
         ls["recent_errors"] = deque(maxlen=10)
         try:
             result = await run_query(
-                command="Search nat.",
+                command="Search _.",
                 preamble="",
                 workspace=str(workspace),
                 lifespan_state=ls,

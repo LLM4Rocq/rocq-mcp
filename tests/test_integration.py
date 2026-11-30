@@ -520,7 +520,7 @@ class TestCompileErrorStateWorkflow:
     reason="rocq c and pet required for Phase 2 verification",
 )
 class TestSharedDefsVerifyWorkflow:
-    """End-to-end: Phase 2 shared-defs verification via pytanque toc."""
+    """End-to-end: Phase 2 shared-defs verification via pyrocq toc."""
 
     @pytest.fixture
     def lifespan_state(self):

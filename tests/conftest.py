@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from unittest.mock import MagicMock
 
@@ -17,7 +18,9 @@ import rocq_mcp.server
 
 # Follows the compiler the server actually runs (``rocq c`` or ``rocq c``).
 COMPILER_AVAILABLE: bool = shutil.which(rocq_mcp.server._compiler_argv()[0]) is not None
-PET_AVAILABLE: bool = shutil.which("pet") is not None
+PET_AVAILABLE: bool = (
+    shutil.which(os.environ.get("PYROCQ_SERVER") or "pyrocq-server") is not None
+)
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +338,7 @@ def patch_psutil_rss(monkeypatch, rss_mb: int) -> None:
 class _MockPetBase:
     """Base class for mock-pet MCP-path tests.
 
-    Mock at the ``pet`` boundary (the pytanque client) — the real
+    Mock at the ``pet`` boundary (the pyrocq client) — the real
     ``_run_with_pet`` executes around it, so lock / semaphore / timeout /
     exception-handler paths are still exercised by tests that inherit from
     this class.  Mocking ``_run_with_pet`` directly skips that entire
@@ -344,7 +347,7 @@ class _MockPetBase:
     Provides:
       * ``_reset_state_and_semaphore`` (autouse) — clears the state table
         and the global pet semaphore before/after each test.
-      * ``_mock_pytanque`` (autouse) — installs a minimal ``pytanque``
+      * ``_mock_pyrocq`` (autouse) — installs a minimal ``pyrocq``
         module in ``sys.modules`` if the real package is not importable.
       * ``_setup_state_and_pet(fake_run)`` — convenience helper that
         seeds a root state, builds a MagicMock pet whose ``run``
@@ -366,22 +369,22 @@ class _MockPetBase:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
+    def _mock_pyrocq(self):
         import sys
         from types import SimpleNamespace
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
+            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     def _setup_state_and_pet(self, fake_run):
         from types import SimpleNamespace

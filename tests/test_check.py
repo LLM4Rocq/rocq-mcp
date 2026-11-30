@@ -831,24 +831,24 @@ class TestCheckMultiCommandTimeout:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
+            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     @pytest.mark.asyncio
     async def test_multi_command_divides_timeout(self):

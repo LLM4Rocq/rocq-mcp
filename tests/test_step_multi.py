@@ -1,7 +1,7 @@
 """Tests for the rocq_step_multi tool.
 
 rocq_step_multi tries N tactics against the current proof state and returns
-all results WITHOUT advancing the state table. Since it requires pytanque,
+all results WITHOUT advancing the state table. Since it requires pyrocq,
 most tests use mocks.
 
 Tests are grouped into:
@@ -28,7 +28,7 @@ from tests.conftest import PET_AVAILABLE, add_mock_state, make_lifespan_state
 
 
 def _make_mock_state(proof_finished=False):
-    """Create a mock pytanque state."""
+    """Create a mock pyrocq state."""
     return SimpleNamespace(
         st=42,
         proof_finished=proof_finished,
@@ -56,21 +56,21 @@ def _make_complete_goals(goals=None, shelf=None, given_up=None):
     )
 
 
-def _ensure_pytanque_importable():
-    """Ensure 'pytanque' is importable (mock it if not installed).
+def _ensure_pyrocq_importable():
+    """Ensure 'pyrocq' is importable (mock it if not installed).
 
     Returns a cleanup function to remove the mock from sys.modules.
     """
-    if "pytanque" in sys.modules:
+    if "pyrocq" in sys.modules:
         return lambda: None  # already available, no cleanup needed
 
     mock_module = SimpleNamespace(
-        PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-        Pytanque=MagicMock,
-        PytanqueMode=SimpleNamespace(STDIO="stdio"),
+        RocqError=type("RocqError", (Exception,), {"message": ""}),
+        Pyrocq=MagicMock,
+        PyrocqMode=SimpleNamespace(STDIO="stdio"),
     )
-    sys.modules["pytanque"] = mock_module
-    return lambda: sys.modules.pop("pytanque", None)
+    sys.modules["pyrocq"] = mock_module
+    return lambda: sys.modules.pop("pyrocq", None)
 
 
 # ---------------------------------------------------------------------------
@@ -147,9 +147,9 @@ class TestStepMultiReal:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
-        cleanup = _ensure_pytanque_importable()
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
+        cleanup = _ensure_pyrocq_importable()
         yield
         cleanup()
 
@@ -389,13 +389,13 @@ class TestStepMultiReal:
         assert result.get("pet_restarted") is True
 
     def test_petanque_error_with_dead_pet_returns_pet_restarted(self):
-        """run_step_multi returns pet_restarted=True when PetanqueError + dead pet.
+        """run_step_multi returns pet_restarted=True when RocqError + dead pet.
 
-        When _ensure_pet raises PetanqueError and the pet process has exited
+        When _ensure_pet raises RocqError and the pet process has exited
         (poll() returns non-None), run_step_multi should detect the dead pet,
         invalidate it, and return pet_restarted=True.
         """
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -412,8 +412,8 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a PetanqueError to raise from _ensure_pet
-        err = PetanqueError.__new__(PetanqueError)
+        # Build a RocqError to raise from _ensure_pet
+        err = RocqError.__new__(RocqError)
         err.message = "pet crashed unexpectedly"
 
         # Build a mock pet with dead process (poll() returns exit code)
@@ -439,13 +439,13 @@ class TestStepMultiReal:
         assert "died" in result["error"].lower()
 
     def test_petanque_error_with_alive_pet_returns_error(self):
-        """run_step_multi returns plain error when PetanqueError + alive pet.
+        """run_step_multi returns plain error when RocqError + alive pet.
 
-        When _ensure_pet raises PetanqueError but the pet process is still
+        When _ensure_pet raises RocqError but the pet process is still
         alive (poll() returns None), run_step_multi should return a normal
         error without pet_restarted.
         """
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -462,8 +462,8 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a PetanqueError to raise from _ensure_pet
-        err = PetanqueError.__new__(PetanqueError)
+        # Build a RocqError to raise from _ensure_pet
+        err = RocqError.__new__(RocqError)
         err.message = "tactic failed"
 
         # Build a mock pet with alive process (poll() returns None)
@@ -489,11 +489,11 @@ class TestStepMultiReal:
         assert "tactic failed" in result["error"]
 
     def test_per_tactic_failure_tags_reason_tactic_failed(self):
-        """A per-tactic PetanqueError (tactic was rejected by Coq, pet
+        """A per-tactic RocqError (tactic was rejected by Coq, pet
         still alive) must tag the entry with reason="tactic_failed" so
         agents can dispatch on it the same way they do on rocq_check
         mid-batch failures — not just `{success: False, error}`."""
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         from rocq_mcp.interactive import run_step_multi, _state_add
 
@@ -508,8 +508,8 @@ class TestStepMultiReal:
             step=0,
         )
 
-        # Build a mock pet whose .run raises a live PetanqueError.
-        err = PetanqueError.__new__(PetanqueError)
+        # Build a mock pet whose .run raises a live RocqError.
+        err = RocqError.__new__(RocqError)
         err.message = "Reference omega_bad_tactic not found."
         mock_alive_pet = MagicMock()
         mock_alive_pet.process = MagicMock()
@@ -656,9 +656,9 @@ class TestStepMultiTimeoutBudget:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
-        cleanup = _ensure_pytanque_importable()
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
+        cleanup = _ensure_pyrocq_importable()
         yield
         cleanup()
 
@@ -857,20 +857,20 @@ class TestStepMultiDeadPetDetection:
         srv._pet_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
-        cleanup = _ensure_pytanque_importable()
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
+        cleanup = _ensure_pyrocq_importable()
         yield
         cleanup()
 
     def test_dead_pet_in_tactic_loop_returns_pet_restarted(self):
         """When pet dies mid-tactic-loop, should return pet_restarted=True.
 
-        This tests the TL-1 fix: PetanqueError inside the tactic-loop
+        This tests the TL-1 fix: RocqError inside the tactic-loop
         combined with _pet_alive() returning False triggers a re-raise,
         which the outer handler catches and returns pet_restarted=True.
         """
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -887,13 +887,13 @@ class TestStepMultiDeadPetDetection:
             step=0,
         )
 
-        # Build a PetanqueError for pet.run() to raise
-        err = PetanqueError.__new__(PetanqueError)
+        # Build a RocqError for pet.run() to raise
+        err = RocqError.__new__(RocqError)
         err.message = "connection lost"
 
         # Build a mock pet that dies when run() is called:
         # _ensure_pet is patched to return mock_pet directly (no poll check),
-        # so pet.run() raises PetanqueError, then _pet_alive checks poll()
+        # so pet.run() raises RocqError, then _pet_alive checks poll()
         # which returns 1 (dead), triggering the re-raise path.
         mock_pet = MagicMock()
         mock_pet.process = MagicMock()

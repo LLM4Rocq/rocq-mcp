@@ -14,7 +14,7 @@ TestPetInvalidationHooks: invalidation hooks clear state table + import cache
 TestRunCheckBodyWithinLimit: run_check body within size limit passes check
 TestKillPet: _kill_pet process termination (signals, escalation, FD cleanup)
 TestEnsurePetHooks: _ensure_pet invalidation hooks on dead pet detection
-TestRunWithPetExceptionHandling: _run_with_pet PetanqueError/BrokenPipe/FileNotFound paths
+TestRunWithPetExceptionHandling: _run_with_pet RocqError/BrokenPipe/FileNotFound paths
 TestFormatGoalsDefField: _format_goals hypothesis def_ field rendering
 """
 
@@ -1292,7 +1292,6 @@ class TestWorkspaceWarning:
             "run_query",
             "run_assumptions",
             "run_toc",
-            "run_notations",
             "run_start",
         ):
             monkeypatch.setattr(_server, impl, stub)
@@ -1336,7 +1335,6 @@ class TestWorkspaceWarning:
             ("rocq_query", {"command": "Check nat."}),
             ("rocq_assumptions", {"name": "t", "file": "foo.v"}),
             ("rocq_toc", {"file": "foo.v"}),
-            ("rocq_notations", {"statement": "True"}),
             ("rocq_start", {"file": "foo.v", "theorem": "t"}),
         ],
     )
@@ -1376,7 +1374,6 @@ class TestWorkspaceWarning:
             ("rocq_query", {"command": "Check nat."}),
             ("rocq_assumptions", {"name": "t", "file": "foo.v"}),
             ("rocq_toc", {"file": "foo.v"}),
-            ("rocq_notations", {"statement": "True"}),
             ("rocq_start", {"file": "foo.v", "theorem": "t"}),
         ],
     )
@@ -2413,15 +2410,15 @@ class TestEnsurePetHooks:
         lifespan_state["pet_client"] = dead_pet
 
         try:
-            # Mock pytanque import to avoid real subprocess
-            mock_pytanque = MagicMock()
+            # Mock pyrocq import to avoid real subprocess
+            mock_pyrocq = MagicMock()
             mock_new_pet = MagicMock()
             mock_new_pet.process = MagicMock()
             mock_new_pet.process.pid = 99999
-            mock_pytanque.Pytanque.return_value = mock_new_pet
-            mock_pytanque.PytanqueMode = MagicMock()
+            mock_pyrocq.Pyrocq.return_value = mock_new_pet
+            mock_pyrocq.PyrocqMode = MagicMock()
 
-            with patch.dict("sys.modules", {"pytanque": mock_pytanque}):
+            with patch.dict("sys.modules", {"pyrocq": mock_pyrocq}):
                 server._ensure_pet(lifespan_state)
 
             assert "called" in hook_calls, "Invalidation hooks should fire on dead pet"
@@ -2449,13 +2446,13 @@ class TestRunWithPetExceptionHandling:
 
     @pytest.mark.asyncio
     async def test_petanque_error_dead_pet_returns_pet_restarted(self):
-        """PetanqueError + dead pet -> pet_restarted: True."""
+        """RocqError + dead pet -> pet_restarted: True."""
         from unittest.mock import MagicMock
 
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
         # Create a mock pet that appears dead (poll returns non-None)
         mock_pet = MagicMock()
@@ -2470,7 +2467,7 @@ class TestRunWithPetExceptionHandling:
         lifespan_state["pet_client"] = mock_pet
 
         def fn_that_raises(pet):
-            raise PetanqueError(1, "Connection lost")
+            raise RocqError(1, "Connection lost")
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("rocq_mcp.server._ensure_pet", lambda ls: mock_pet)
@@ -2481,13 +2478,13 @@ class TestRunWithPetExceptionHandling:
 
     @pytest.mark.asyncio
     async def test_petanque_error_alive_pet_returns_plain_error(self):
-        """PetanqueError + alive pet -> plain error without pet_restarted."""
+        """RocqError + alive pet -> plain error without pet_restarted."""
         from unittest.mock import MagicMock
 
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
         mock_pet = MagicMock()
         mock_pet.process = MagicMock()
@@ -2497,7 +2494,7 @@ class TestRunWithPetExceptionHandling:
         lifespan_state["pet_client"] = mock_pet
 
         def fn_that_raises(pet):
-            raise PetanqueError(1, "Tactic failed")
+            raise RocqError(1, "Tactic failed")
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("rocq_mcp.server._ensure_pet", lambda ls: mock_pet)
@@ -2555,7 +2552,7 @@ class TestRunWithPetExceptionHandling:
             mp.setattr("rocq_mcp.server._ensure_pet", raise_fnf)
             result = await _run_with_pet(fn, lifespan_state, "Test")
         assert result["success"] is False
-        assert "pet binary not found" in result["error"]
+        assert "pyrocq-server not found" in result["error"]
 
 
 # =========================================================================
@@ -2969,7 +2966,7 @@ class TestCheckPetAvailability:
     The helper is invoked once at server module load and emits a
     ``RuntimeWarning`` when pet is partially or entirely missing.  Testing
     the pure function is cheaper than reloading the module and lets us
-    cover the three message branches (both halves missing, only pytanque
+    cover the three message branches (both halves missing, only pyrocq
     missing, only binary missing) without globally changing import state.
     """
 
@@ -2978,54 +2975,54 @@ class TestCheckPetAvailability:
         import types
         import rocq_mcp.server as _server
 
-        # Pretend pytanque imports cleanly.
-        if "pytanque" not in sys.modules:
-            monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
+        # Pretend pyrocq imports cleanly.
+        if "pyrocq" not in sys.modules:
+            monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
         monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pet")
         assert _server._check_pet_availability() is None
 
-    def test_pytanque_missing_warns(self, monkeypatch):
+    def test_pyrocq_missing_warns(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        # Block pytanque from importing.
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        # Block pyrocq from importing.
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pet")
         msg = _server._check_pet_availability()
         assert msg is not None
-        # Diagnostic clause names the pytanque half specifically.
-        assert "the pytanque Python binding is not importable" in msg
+        # Diagnostic clause names the pyrocq half specifically.
+        assert "the pyrocq Python binding is not importable" in msg
         # And does NOT claim the binary is missing.
-        assert "the `pet` binary is not on PATH" not in msg
+        assert "`pyrocq-server` is not on PATH" not in msg
 
     def test_binary_missing_warns(self, monkeypatch):
         import sys
         import types
         import rocq_mcp.server as _server
 
-        if "pytanque" not in sys.modules:
-            monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
+        if "pyrocq" not in sys.modules:
+            monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
         msg = _server._check_pet_availability()
         assert msg is not None
         # Diagnostic clause names the binary half specifically.
-        assert "the `pet` binary is not on PATH" in msg
+        assert "`pyrocq-server` is not on PATH" in msg
         # And does NOT claim the Python binding is unimportable (it imports
         # fine in this branch — the install prose may still mention the
         # binding by name when describing the whole petanque install).
-        assert "the pytanque Python binding is not importable" not in msg
+        assert "the pyrocq Python binding is not importable" not in msg
 
     def test_both_missing_combined(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
         msg = _server._check_pet_availability()
         assert msg is not None
         # Both halves named.
-        assert "pytanque Python binding" in msg
-        assert "`pet` binary" in msg
+        assert "pyrocq Python binding" in msg
+        assert "`pyrocq-server`" in msg
         # Conjunction phrasing: lowercase " and " between the two halves.
         assert " and " in msg
 
@@ -3033,26 +3030,26 @@ class TestCheckPetAvailability:
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
         msg = _server._check_pet_availability()
-        # Agent-actionable: petanque (pet binary + pytanque Python binding)
+        # Agent-actionable: petanque (pet binary + pyrocq Python binding)
         # ships with coq-lsp and both halves install together — but the
         # exact install lane is environment-specific (opam, Nix, system
         # packages, source build), so the message must NOT prescribe one
         # lane or advertise a phantom `pip install rocq-mcp[interactive]`
         # recipe (pip / uv cannot install petanque on their own).
-        assert "coq-lsp" in msg
+        assert "pyrocq" in msg
         assert "[interactive]" not in msg
         assert "pip install rocq-mcp" not in msg
         # Point users at the upstream install docs.
-        assert "github.com/ejgallego/coq-lsp" in msg
+        assert "github.com/llm4rocq/pyrocq" in msg
 
     def test_message_names_affected_tools(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
         msg = _server._check_pet_availability()
         # Should enumerate at least the headline interactive tools so an
@@ -3064,7 +3061,6 @@ class TestCheckPetAvailability:
             "rocq_query",
             "rocq_assumptions",
             "rocq_toc",
-            "rocq_notations",
         ):
             assert tool in msg
 

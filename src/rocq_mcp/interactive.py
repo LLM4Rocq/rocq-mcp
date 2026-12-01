@@ -191,38 +191,64 @@ _import_cache: dict[str, _CachedImportContext] = {}
 _import_cache_generation: int = 0
 
 
+# Every cache file written by this process, removed at shutdown.
+_import_cache_files: set[Path] = set()
+
+
+def _import_cache_file(ws: str, imports_key: str) -> Path:
+    """The ``.v`` file holding the import commands of one cache entry (one
+    file per entry, so that pyrocq-server keeps each one checked)."""
+    return Path(ws) / f"rocq_mcp_cache_{os.getpid()}_{imports_key[:16]}.v"
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        _server._cleanup_compiler_artifacts(str(path))
+    except OSError:
+        pass
+    _import_cache_files.discard(path)
+
+
+def remove_import_cache_files() -> None:
+    """Remove the import cache files written by this process (shutdown)."""
+    for path in list(_import_cache_files):
+        _remove_file(path)
+
+
 def _get_or_create_import_state(
     pyrocq: Any,
     workspace: str,
     import_commands: list[str],
     lifespan_state: dict[str, Any],
 ) -> Any:
-    """Return a cached post-import pyrocq State, creating if needed.
+    """Return the post-import pyrocq State for *import_commands*.
 
-    Writes all *import_commands* to a cache ``.v`` file so that pyrocq-server
-    processes them natively, then calls ``get_state_at_pos`` at the end
-    of the file.  Subsequent calls with the same imports and workspace
-    return the cached State instantly (skipping import re-processing).
+    Writes all *import_commands* to a cache ``.v`` file (one per set of
+    imports) so that pyrocq-server processes them natively, then calls
+    ``get_state_at_pos`` at the end of the file.  The call is repeated on a
+    cache hit: pyrocq-server answers at once with the same state when
+    nothing changed, and rechecks the file when a library it loads was
+    rebuilt (a new ``.vo``) -- the entry then takes the new state and the
+    old one is queued for release.
     """
     imports_key = hashlib.sha256("\n".join(import_commands).encode()).hexdigest()
     ws = str(Path(workspace).resolve())
 
     cached = _import_cache.get(imports_key)
-    if (
-        cached
-        and cached.workspace == ws
-        and cached.pyrocq_generation == _import_cache_generation
+    if cached and (
+        cached.workspace != ws or cached.pyrocq_generation != _import_cache_generation
     ):
-        return cached.state
+        cached = None
 
     # Build the cache file content from the import commands.  pyrocq-server
     # will process these as part of the file, so ``get_state_at_pos``
     # at the end gives us the complete post-import state.
     cache_content = "\n".join(import_commands) + "\n" if import_commands else ""
-    cache_file = Path(ws) / f"rocq_mcp_cache_{os.getpid()}_.v"
+    cache_file = _import_cache_file(ws, imports_key)
     file_changed = not cache_file.exists() or cache_file.read_text() != cache_content
     if file_changed:
         cache_file.write_text(cache_content)
+        _import_cache_files.add(cache_file)
 
     # The file must exist on disk before set_workspace so pyrocq-server can
     # index it.  Force a workspace re-set when the file content changed
@@ -238,6 +264,17 @@ def _get_or_create_import_state(
         str(cache_file), end_line, 0, timeout=_server.doc_budget()
     )
 
+    if cached is not None:
+        if getattr(state, "st", None) == getattr(cached.state, "st", None):
+            return cached.state
+        # Rechecked (a library was rebuilt): the old state is superseded.
+        cached.state, old = state, cached.state
+        _queue_release(old)
+        return state
+
+    stale = _import_cache.pop(imports_key, None)
+    if stale is not None:
+        _queue_release(stale.state)
     _import_cache[imports_key] = _CachedImportContext(
         state=state,
         imports_hash=imports_key,
@@ -247,7 +284,9 @@ def _get_or_create_import_state(
 
     # Bound cache size (FIFO eviction)
     if len(_import_cache) > _MAX_IMPORT_CACHE_SIZE:
-        _queue_release(_import_cache.pop(next(iter(_import_cache))).state)
+        evicted = _import_cache.pop(next(iter(_import_cache)))
+        _queue_release(evicted.state)
+        _remove_file(_import_cache_file(evicted.workspace, evicted.imports_hash))
 
     return state
 
@@ -1481,6 +1520,10 @@ def _build_preamble_start_result(
 ) -> dict[str, Any]:
     """Return the rocq_start-style payload for a preamble-based state."""
     preamble_cmds = _split_rocq_sentences(preamble) if preamble.strip() else []
+    # The epoch is read before the state is obtained: the import cache asks
+    # pyrocq-server again, so the state reflects at least this epoch's .vo
+    # files.
+    vo_epoch = _server._current_vo_epoch(lifespan_state, workspace)
     import_state = _get_or_create_import_state(
         pyrocq, workspace, preamble_cmds, lifespan_state
     )
@@ -1492,7 +1535,7 @@ def _build_preamble_start_result(
         parent_id=None,
         tactic=None,
         step=0,
-        vo_epoch=_server._current_vo_epoch(lifespan_state, workspace),
+        vo_epoch=vo_epoch,
     )
     return {
         "success": True,

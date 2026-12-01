@@ -89,6 +89,32 @@ class TestReleaseQueue:
         assert _int._pending_release == []
 
 
+class TestImportCacheRecheck:
+    """A cache hit still asks pyrocq-server for the state (it rechecks the
+    file when a library was rebuilt); a new state replaces the entry and
+    the old one is queued for release."""
+
+    def test_hit_rechecks_and_replaces_a_new_state(self, tmp_path):
+        client = MagicMock()
+        client.get_state_at_pos.side_effect = [_state(20), _state(20), _state(21)]
+        ls = make_lifespan_state()
+        cmds = ["Require Import Arith."]
+        with patch("rocq_mcp.server._set_workspace_if_needed"):
+            first = _int._get_or_create_import_state(client, str(tmp_path), cmds, ls)
+            same = _int._get_or_create_import_state(client, str(tmp_path), cmds, ls)
+            assert same is first  # unchanged: the cached state is kept
+            assert _int._pending_release == []
+            new = _int._get_or_create_import_state(client, str(tmp_path), cmds, ls)
+        assert client.get_state_at_pos.call_count == 3
+        assert new.st == 21
+        assert [c.state.st for c in _int._import_cache.values()] == [21]
+        assert [s.st for s in _int._pending_release] == [20]
+        _int.release_pending(client)
+        assert [s.st for s in client.release.call_args.args[0]] == [20]
+        _int.remove_import_cache_files()
+        assert list(tmp_path.glob("rocq_mcp_cache_*")) == []
+
+
 class TestStepMultiReleasesExploredStates:
     def test_explored_states_are_released(self):
         parent = _state(10)

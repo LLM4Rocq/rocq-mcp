@@ -213,11 +213,8 @@ async def app_lifespan(server: Any) -> Any:
         client = state.get("pyrocq_client")
         if client:
             _kill_pyrocq(client)
-        # Clean up cache file
-        ws = state.get("workspace")
-        if ws:
-            cache_file = Path(ws) / f"rocq_mcp_cache_{os.getpid()}_.v"
-            _cleanup_compiler_artifacts(str(cache_file))
+        # Clean up the import cache files
+        remove_import_cache_files()
 
 
 mcp = FastMCP("rocq-mcp", lifespan=app_lifespan)
@@ -1895,6 +1892,7 @@ from rocq_mcp.compile import (  # noqa: E402
     run_verify,
 )
 from rocq_mcp.interactive import (  # noqa: E402
+    remove_import_cache_files,
     run_assumptions,
     run_query,
     run_start,

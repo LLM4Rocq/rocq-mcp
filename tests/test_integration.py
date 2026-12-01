@@ -790,6 +790,53 @@ class TestVoRebuild:
         assert old["success"] is True
         assert "stale_warning" in old
 
+    async def test_preamble_after_dependency_rebuild_sees_new_library(
+        self, lifespan_state, tmp_path
+    ):
+        """The import cache (preamble mode) asks pyrocq-server again on a
+        hit, so a rebuilt dependency is seen; a preamble session opened
+        before the rebuild is flagged stale, the new one is not."""
+        from rocq_mcp.server import rocq_compile_file, rocq_query, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "_CoqProject").write_text("-Q . T\n")
+        (tmp_path / "Dep.v").write_text("Definition v := 1.\n")
+        preamble = "From T Require Import Dep."
+
+        async def compile_dep():
+            res = await rocq_compile_file(
+                file="Dep.v", workspace=ws, keep_vo=True, ctx=ctx
+            )
+            assert res["success"] is True, res
+
+        async def query():
+            res = await rocq_query(
+                command="Compute v.", preamble=preamble, workspace=ws, ctx=ctx
+            )
+            assert res["success"] is True, res
+            return res["output"]
+
+        await compile_dep()
+        assert "= 1" in await query()
+        start1 = await rocq_start(preamble=preamble, workspace=ws, ctx=ctx)
+        assert start1["success"] is True, start1
+
+        (tmp_path / "Dep.v").write_text("Definition v := 2.\n")
+        await compile_dep()
+
+        assert "= 2" in await query()
+        start2 = await rocq_start(preamble=preamble, workspace=ws, ctx=ctx)
+        assert start2["success"] is True, start2
+        new = await rocq_query(
+            command="Compute v.", from_state=start2["state_id"], ctx=ctx
+        )
+        assert "= 2" in new["output"] and "stale_warning" not in new
+        old = await rocq_query(
+            command="Compute v.", from_state=start1["state_id"], ctx=ctx
+        )
+        assert "= 1" in old["output"] and "stale_warning" in old
+
 
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestFileDiagnostics:

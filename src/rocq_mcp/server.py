@@ -1588,10 +1588,11 @@ async def _handle_pyrocq_failure(
 
     When *killed_pyrocq* is True (timeout / dead RocqError / BrokenPipe /
     ConnectionError), invalidates the pyrocq client, force-releases the
-    pyrocq lock, optionally invokes the caller's *on_timeout* hook, and
-    tags the response with ``pyrocq_restarted: True``.  When False
-    (lock contention / live RocqError / FileNotFoundError /
-    unexpected OSError-class exception), leaves the pyrocq alone.
+    pyrocq lock and tags the response with ``pyrocq_restarted: True``.
+    When False (pyrocq-server's own TIMEOUT / lock contention / live
+    RocqError / FileNotFoundError / unexpected OSError-class exception),
+    leaves the pyrocq alone.  The caller's *on_timeout* hook, when given,
+    is invoked in both cases.
 
     Both paths merge *partial_state* (if any) into the response and
     record the failure into ``recent_errors`` so ``rocq_diag`` surfaces
@@ -1604,8 +1605,8 @@ async def _handle_pyrocq_failure(
     if killed_pyrocq:
         _invalidate_pyrocq(lifespan_state)
         await _force_release_pyrocq_lock()
-        if on_timeout is not None:
-            on_timeout()
+    if on_timeout is not None:
+        on_timeout()
     resp: dict[str, Any] = {"success": False, "error": error, "reason": reason}
     if killed_pyrocq:
         resp["pyrocq_restarted"] = True
@@ -1702,6 +1703,20 @@ async def _run_with_pyrocq(
     _timeout: float = (
         timeout if timeout is not None else lifespan_state["pyrocq_timeout"]
     )
+    # Seconds the call waited for the pyrocq lock (set once it holds it).
+    lock_wait: list[float] = []
+
+    def _wait_note() -> str:
+        """When the call spent much of its time waiting for another pyrocq
+        call, say so: a larger timeout is not necessarily what it needs."""
+        waited = lock_wait[0] if lock_wait else time.monotonic() - hard_start
+        if waited < max(1.0, 0.25 * _timeout):
+            return ""
+        return (
+            f" Note: this call waited {waited:.1f}s for another pyrocq call "
+            f"to finish before it could run; retrying once pyrocq is idle "
+            f"may be enough."
+        )
 
     async def _timeout_failure() -> dict[str, Any]:
         return await _handle_pyrocq_failure(
@@ -1709,7 +1724,7 @@ async def _run_with_pyrocq(
             tool,
             reason="timeout",
             error=(
-                f"{tool} timed out after {_timeout}s. "
+                f"{tool} timed out after {_timeout}s.{_wait_note()} "
                 f"Retry with `{tool}(..., timeout=<seconds>)` "
                 f"(e.g. `timeout=180` for files with heavy library imports). "
                 f"Server-side defaults: ROCQ_PYROCQ_TIMEOUT (base, default 30s), "
@@ -1744,6 +1759,7 @@ async def _run_with_pyrocq(
         lock = _pyrocq_lock  # capture local ref (survives _force_release_pyrocq_lock)
         if not lock.acquire(timeout=lock_timeout):
             raise _PyrocqLockTimeout("Could not acquire pyrocq lock")
+        lock_wait.append(time.monotonic() - hard_start)
         _pyrocq_deadline.set(hard_start + _timeout - margin)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
@@ -1816,9 +1832,11 @@ async def _run_with_pyrocq(
                     tool,
                     reason="timeout",
                     error=(
-                        f"{e.message} Retry with "
+                        f"{e.message}{_wait_note()} Retry with "
                         f"`{tool}(..., timeout=<seconds>)` for a larger budget."
                     ),
+                    on_timeout=on_timeout,
+                    partial_state=partial_state,
                     auto_record=auto_record,
                 )
             if e.code == CLIENT_TIMEOUT:

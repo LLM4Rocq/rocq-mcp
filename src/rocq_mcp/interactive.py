@@ -2034,11 +2034,9 @@ async def run_check(
             complete=complete,
         )
 
-    # Timeout strategy: both single and multi-command use two-tier when eligible
-    if _timeout >= 1:
-        hard_timeout = _compute_hard_timeout(_timeout)
-    else:
-        hard_timeout = _timeout
+    # Two-tier timeout: pyrocq-server stops the commands after _timeout, the
+    # hard timeout (which kills it) comes only after a grace period.
+    hard_timeout = _compute_hard_timeout(_timeout)
 
     return await _server._run_with_pyrocq(
         _execute,

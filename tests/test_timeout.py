@@ -142,3 +142,99 @@ class TestQueuedCallBudget:
         assert budgets[1] == pytest.approx(1.6, abs=0.2)
         # The budget always ends before the hard timeout.
         assert all(b < 2.0 for b in budgets)
+
+
+# ---------------------------------------------------------------------------
+# Small timeouts, pyrocq TIMEOUT path, lock-wait hint
+# ---------------------------------------------------------------------------
+
+
+class TestCheckSubSecondTimeoutHasGrace:
+    @pytest.mark.asyncio
+    async def test_hard_timeout_adds_grace_below_one_second(self, monkeypatch):
+        import rocq_mcp.interactive as _int
+
+        sid = _int._state_add(
+            state=object(),
+            file="f.v",
+            theorem="t",
+            workspace="/tmp",
+            parent_id=None,
+            tactic=None,
+            step=0,
+        )
+        seen = {}
+
+        async def fake_run(fn, ls, tool, **kw):
+            seen.update(kw)
+            return {"success": True}
+
+        monkeypatch.setattr(_server, "_run_with_pyrocq", fake_run)
+        try:
+            await _int.run_check("idtac.", make_lifespan_state(), sid, timeout=0.5)
+        finally:
+            _int._state_remove(sid)
+        assert seen["timeout"] == 0.5 + _PYROCQ_TIMEOUT_GRACE
+
+
+class TestPyrocqTimeoutPath:
+    """pyrocq-server's own TIMEOUT keeps the server, but still merges the
+    partial state and fires on_timeout, like the other timeout path."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_pyrocq_state(self, monkeypatch):
+        _server._pyrocq_semaphore = None
+        monkeypatch.setattr(_server, "_pyrocq_lock", threading.Lock())
+        monkeypatch.setattr(_server, "ROCQ_MAX_PYROCQ_RSS_MB", 1_000_000)
+        _patch_psutil_rss(monkeypatch, 1)
+        yield
+        _server._pyrocq_semaphore = None
+
+    @pytest.fixture
+    def ls(self, monkeypatch):
+        pyrocq = _mock_pyrocq()
+        ls = make_lifespan_state(full=True)
+        ls["pyrocq_client"] = pyrocq
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda lstate: pyrocq)
+        return ls
+
+    @pytest.mark.asyncio
+    async def test_partial_state_and_on_timeout(self, ls):
+        from pyrocq import TIMEOUT, RocqError
+
+        fired = []
+        partial = {}
+
+        def fn(p):
+            partial["commands_run"] = 2
+            raise RocqError(TIMEOUT, "Timeout after 1s.")
+
+        res = await _run_with_pyrocq(
+            fn,
+            ls,
+            "rocq_check",
+            on_timeout=lambda: fired.append(1),
+            timeout=5.0,
+            partial_state=partial,
+        )
+        assert res["reason"] == "timeout"
+        assert res["commands_run"] == 2
+        assert fired == [1]
+        assert "pyrocq_restarted" not in res
+        assert "waited" not in res["error"]
+
+    @pytest.mark.asyncio
+    async def test_lock_wait_is_mentioned(self, ls):
+        from pyrocq import TIMEOUT, RocqError
+
+        lock = _server._pyrocq_lock
+        lock.acquire()
+        threading.Timer(1.2, lock.release).start()
+
+        def fn(p):
+            raise RocqError(TIMEOUT, "Timeout after 0.4s.")
+
+        res = await _run_with_pyrocq(fn, ls, "rocq_check", timeout=3.0)
+        assert res["reason"] == "timeout"
+        assert "waited 1." in res["error"]
+        assert "another pyrocq call" in res["error"]

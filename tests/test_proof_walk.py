@@ -86,6 +86,10 @@ class _MockPyrocq:
     resume_handler: Callable[[str, int, int], Any] | None = None
     calls: list[tuple[str, str]] = field(default_factory=list)
     resume_calls: list[tuple[str, int]] = field(default_factory=list)
+    released: list[list[Any]] = field(default_factory=list)
+
+    def release(self, states: list[Any]) -> None:
+        self.released.append(list(states))
 
     def toc(self, file: str, timeout: float | None = None) -> Any:
         if self.toc_raises is not None:
@@ -487,3 +491,53 @@ class TestDedup:
         collect_file_errors("f.v", source, pyrocq)
         # We expect: an inter-chunk for lines 0..3, then the real_t chunk.
         assert any("line 4" in body for _, body in seen_chunks)
+
+
+# ---------------------------------------------------------------------------
+# Tests: client timeout / dead server stop the walk
+# ---------------------------------------------------------------------------
+
+
+class TestClientTimeoutStopsTheWalk:
+    SOURCE = (
+        "Theorem t1 : True.\nProof. trivial. Qed.\n"
+        "Theorem t2 : True.\nProof. trivial. Qed.\n"
+    )
+    ELEMENTS = [
+        _make_toc_element("t1", "Theorem", 0),
+        _make_toc_element("t2", "Theorem", 2),
+    ]
+
+    @pytest.mark.parametrize("code", [-33000, -33001])
+    def test_reraised_not_recorded(self, code) -> None:
+        def handler(state: Any, body: str, t: Any) -> Any:
+            if "t2" in body:
+                raise _FakeRocqError("Timeout on request 7", code=code)
+            return "s1"
+
+        pyrocq = _MockPyrocq(toc_result=_toc(self.ELEMENTS), run_handler=handler)
+        with pytest.raises(_FakeRocqError):
+            collect_file_errors("f.v", self.SOURCE, pyrocq)
+        # No release on a server that is busy (or gone).
+        assert pyrocq.released == []
+
+    def test_states_released_after_a_normal_walk(self) -> None:
+        pyrocq = _MockPyrocq(
+            toc_result=_toc(self.ELEMENTS), run_handler=lambda s, b, t: s + "'"
+        )
+        assert collect_file_errors("f.v", self.SOURCE, pyrocq) == []
+        assert pyrocq.released == [["root'", "root''"]]
+
+    def test_codes_match_pyrocq(self) -> None:
+        import importlib
+        import sys
+
+        import rocq_mcp.proof_walk as pw
+
+        sys.modules.pop("pyrocq", None)  # the fixture's stub
+        try:
+            real = importlib.import_module("pyrocq")
+        except ImportError:  # pragma: no cover
+            pytest.skip("pyrocq not installed")
+        assert pw._CLIENT_TIMEOUT == real.CLIENT_TIMEOUT
+        assert pw._SERVER_DIED == real.SERVER_DIED

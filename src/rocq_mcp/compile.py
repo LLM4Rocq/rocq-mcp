@@ -403,7 +403,8 @@ def _parse_compiler_error_positions(
     ``include_warnings=False``, ``Warning:`` entries are filtered out so
     callers don't surface warning bodies via this structured channel.
     """
-    source_lines = source.splitlines() if source is not None else []
+    # Rocq ends lines on "\n" only (str.splitlines also splits on \x0c, ...).
+    source_lines = source.split("\n") if source is not None else []
     positions = []
     for m in _COMPILER_POS_RE.finditer(stderr):
         line_1based = int(m.group(1))
@@ -491,7 +492,7 @@ def _format_error(
     if not error_str:
         return error_str
 
-    proof_lines = proof_str.splitlines()
+    proof_lines = proof_str.split("\n")  # Rocq ends lines on "\n" only
     diagnostics = list(_COMPILER_DIAG_RE.finditer(error_str))
 
     if not diagnostics:
@@ -1310,7 +1311,7 @@ def _toc_result_to_problem_structure(
     if not toc_result:
         return None
 
-    lines = problem_statement.splitlines()
+    lines = problem_statement.split("\n")  # Rocq ends lines on "\n" only
 
     all_elements: list[Any] = []
     for _section_name, elements in toc_result:

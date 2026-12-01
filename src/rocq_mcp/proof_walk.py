@@ -24,6 +24,12 @@ from typing import Any
 
 __all__ = ["ProofError", "collect_file_errors"]
 
+# pyrocq's error codes for "the client gave up waiting for the server" and
+# "the server exited" (pyrocq.CLIENT_TIMEOUT / pyrocq.SERVER_DIED; literal so
+# that this module loads without pyrocq).
+_CLIENT_TIMEOUT = -33000
+_SERVER_DIED = -33001
+
 
 _WALKABLE_DETAILS = frozenset(
     {
@@ -85,13 +91,17 @@ class ProofError:
 def _split_into_lines(source: str) -> list[str]:
     """Split ``source`` into lines preserving 0-based line indexing.
 
-    ``str.splitlines`` drops the trailing newline; this helper does too,
-    but it also guarantees ``[""]`` for an empty file so callers can take
+    Lines end on ``"\n"`` only, as in Rocq (``str.splitlines`` would also
+    split on ``\x0c``, ``\u2028``, ...).  A trailing newline does not start
+    a new line, and an empty file gives ``[""]`` so callers can take
     ``len(lines) - 1`` as ``last_line`` safely.
     """
     if not source:
         return [""]
-    return source.splitlines()
+    lines = source.split("\n")
+    if source.endswith("\n"):
+        lines.pop()
+    return lines
 
 
 def _doc_budget() -> float | None:
@@ -316,24 +326,27 @@ def collect_file_errors(
 
     errors: list[ProofError] = []
     created: list[Any] = []  # states of the walk, released at the end
+    result = _walk(
+        pyrocq,
+        file,
+        chunks,
+        lines,
+        state,
+        errors,
+        created,
+        per_call_timeout,
+        max_errors,
+        RocqError,
+    )
+    # Released only when the walk ends normally: pyrocq-server is then idle
+    # and answers at once.  When an exception escapes (the client gave up
+    # waiting, the server died), a release would wait on a busy or dead
+    # server, and the caller kills it anyway, with all its states.
     try:
-        return _walk(
-            pyrocq,
-            file,
-            chunks,
-            lines,
-            state,
-            errors,
-            created,
-            per_call_timeout,
-            max_errors,
-            RocqError,
-        )
-    finally:
-        try:
-            pyrocq.release(created)
-        except Exception:
-            pass
+        pyrocq.release(created)
+    except Exception:
+        pass
+    return result
 
 
 def _walk(
@@ -358,6 +371,12 @@ def _walk(
             created.append(state)
         except RocqError as e:
             code = getattr(e, "code", -32003)
+            # Not an error in the file: the client gave up waiting for
+            # pyrocq-server (still busy with the chunk) or the server died.
+            # Stop the walk and let the caller handle it (reason="timeout"
+            # / crashed), as the other pyrocq tools do.
+            if code in (_CLIENT_TIMEOUT, _SERVER_DIED):
+                raise
             message = getattr(e, "message", "") or str(e)
             errors.append(
                 ProofError(

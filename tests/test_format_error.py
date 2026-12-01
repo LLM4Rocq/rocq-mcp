@@ -295,6 +295,15 @@ class TestByteColumnsToCodePoints:
         assert positions[0]["character"] == 21
         assert positions[0]["end_character"] == 22
 
+    def test_only_newline_ends_a_line(self):
+        """Rocq counts lines on ``\n`` only: a form feed (or \x1c, \u2028, ...)
+        inside a line must not shift the lines used for the conversion."""
+        source = "(* \x0c *) Theorem t : True.\n" + self.SOURCE.split("\n", 1)[1]
+        positions = _parse_compiler_error_positions(self.STDERR, source)
+        assert positions[0]["character"] == 21
+        out = _format_error(self.STDERR, source)
+        assert "line 2, characters 21-22:" in out
+
     def test_format_error_header_and_caret_use_code_points(self):
         out = _format_error(self.STDERR, self.SOURCE)
         assert "line 2, characters 21-22:" in out

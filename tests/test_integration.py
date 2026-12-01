@@ -721,6 +721,79 @@ class TestSharedDefsVerifyWorkflow:
 # =========================================================================
 
 
+@pytest.mark.skipif(
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required",
+)
+class TestVoRebuildRestartsPyrocq:
+    """A compile that rebuilds a dependency .vo makes the next pyrocq call
+    restart pyrocq-server, so an unchanged file is not served from the
+    server's text-keyed document cache (built against the old library)."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_start_after_dependency_rebuild_sees_new_library(
+        self, lifespan_state, tmp_path
+    ):
+        from rocq_mcp.server import rocq_check, rocq_compile_file, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "_CoqProject").write_text("-Q . T\n")
+        (tmp_path / "Dep.v").write_text("Definition v := 1.\n")
+        (tmp_path / "Main.v").write_text(
+            "From T Require Import Dep.\n"
+            "Theorem t : v = 1.\nProof. reflexivity. Qed.\n"
+        )
+
+        async def compile_dep():
+            res = await rocq_compile_file(
+                file="Dep.v", workspace=ws, keep_vo=True, ctx=ctx
+            )
+            assert res["success"] is True, res
+
+        async def check_reflexivity():
+            start = await rocq_start(file="Main.v", theorem="t", workspace=ws, ctx=ctx)
+            assert start["success"] is True, start
+            res = await rocq_check(
+                body="reflexivity.", from_state=start["state_id"], ctx=ctx
+            )
+            return start, res
+
+        await compile_dep()
+        start1, res = await check_reflexivity()
+        assert res["success"] is True and res["proof_finished"] is True
+        spawns = lifespan_state["total_spawns"]
+
+        # Rebuild Dep.vo with a different value; Main.v is unchanged.
+        (tmp_path / "Dep.v").write_text("Definition v := 2.\n")
+        await compile_dep()
+        # The compile itself does not touch pyrocq-server.
+        assert lifespan_state["total_spawns"] == spawns
+        assert lifespan_state["pyrocq_client"] is not None
+
+        start2, res = await check_reflexivity()
+        assert start2["pyrocq_restarted"] is True
+        assert "rebuilt" in start2["pyrocq_restart_reason"]
+        assert lifespan_state["total_spawns"] == spawns + 1
+        # The new library is loaded: v = 1 no longer holds.
+        assert res["success"] is False
+        assert res["reason"] == "tactic_failed"
+        # States from before the restart are gone.
+        old = await rocq_check(
+            body="reflexivity.", from_state=start1["state_id"], ctx=ctx
+        )
+        assert old["success"] is False
+        assert "expired" in old["error"]
+
+
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestQueryStepWorkflow:
     """End-to-end: query to search, then start+check to prove a theorem."""

@@ -326,6 +326,58 @@ class TestRestartCounters:
             debug=False, dir=str(tmp_path.resolve())
         )
 
+    def test_vo_rebuild_restart_happens_at_next_acquisition(
+        self, monkeypatch, tmp_path
+    ):
+        """A .vo rebuild only flags pyrocq for restart; ``_ensure_pyrocq``
+        restarts it through ``_invalidate_pyrocq`` (hooks, generation,
+        workspace reset) and leaves a notice for the response."""
+        import pyrocq
+
+        ls = _fresh_lifespan_state()
+        spawned: list[MagicMock] = []
+
+        def _spawn(*a, **kw):
+            m = _mock_pyrocq(pid=200 + len(spawned))
+            spawned.append(m)
+            return m
+
+        hook_calls: list[int] = []
+        monkeypatch.setattr(pyrocq, "Pyrocq", _spawn)
+        monkeypatch.setattr(_server, "_kill_pyrocq", lambda p: None)
+        monkeypatch.setattr(
+            _server, "_pyrocq_invalidation_hooks", [lambda: hook_calls.append(1)]
+        )
+
+        # Flag raised before any pyrocq exists: nothing to restart.
+        _server._bump_vo_epoch_if_rebuilt(ls, str(tmp_path), {}, {"a.vo": 1.0})
+        first = _server._ensure_pyrocq(ls)
+        assert "pyrocq_restart_notice" not in ls
+        assert "pyrocq_restart_pending" not in ls
+        assert ls["total_spawns"] == 1
+        ls["current_workspace"] = str(tmp_path.resolve())
+        generation = ls["pyrocq_generation"]
+
+        # A rebuild with a live pyrocq: the compile path only flags it.
+        _server._bump_vo_epoch_if_rebuilt(
+            ls, str(tmp_path), {"a.vo": 1.0}, {"a.vo": 2.0}
+        )
+        assert ls["pyrocq_client"] is first
+        assert hook_calls == []
+
+        second = _server._ensure_pyrocq(ls)
+        assert second is not first
+        assert ls["total_spawns"] == 2
+        assert ls["pyrocq_generation"] == generation + 1
+        assert ls["current_workspace"] is None
+        assert hook_calls == [1]
+        assert str(tmp_path.resolve()) in ls["pyrocq_restart_notice"]
+        assert "pyrocq_restart_pending" not in ls
+
+        # The flag is consumed: the next acquisition keeps the client.
+        ls.pop("pyrocq_restart_notice")
+        assert _server._ensure_pyrocq(ls) is second
+
     def test_pyrocq_generation_bumps_on_invalidate(self):
         ls = _fresh_lifespan_state()
         assert ls["pyrocq_generation"] == 0

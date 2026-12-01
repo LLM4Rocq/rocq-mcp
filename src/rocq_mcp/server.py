@@ -1736,14 +1736,18 @@ async def _run_with_pyrocq(
 
     # The server's own budget ends a little before the hard timeout, so a
     # slow document is stopped by pyrocq-server (states kept) rather than by
-    # killing it.
-    deadline = time.monotonic() + _timeout - min(2.0, 0.2 * _timeout)
+    # killing it.  Both are measured from when the hard timer starts, i.e.
+    # once the semaphore is held (a call queued behind another one must not
+    # find its budget already spent); time spent waiting for the lock is
+    # part of the hard timeout, so it comes out of the budget too.
+    margin = min(2.0, 0.2 * _timeout)
+    hard_start: float = 0.0  # set right before the hard timer starts
 
     def _execute() -> Any:
         lock = _pyrocq_lock  # capture local ref (survives _force_release_pyrocq_lock)
         if not lock.acquire(timeout=lock_timeout):
             raise _PyrocqLockTimeout("Could not acquire pyrocq lock")
-        _pyrocq_deadline.set(deadline)
+        _pyrocq_deadline.set(hard_start + _timeout - margin)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
             for hook in _pyrocq_acquire_hooks:
@@ -1754,6 +1758,7 @@ async def _run_with_pyrocq(
 
     sem = _get_pyrocq_semaphore()
     async with sem:
+        hard_start = time.monotonic()
         main_task = asyncio.create_task(asyncio.to_thread(_execute))
         mem_event = asyncio.Event()
         monitor_task = asyncio.create_task(

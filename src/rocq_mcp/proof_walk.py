@@ -1,16 +1,16 @@
-"""Chunked pet.run multi-error walker.
+"""Chunked pyrocq.run multi-error walker.
 
-Given a Rocq source file and an open pet (pytanque) client, walks the file
-incrementally using ``pet.get_root_state`` + chunked ``pet.run``, attributing
+Given a Rocq source file and an open pyrocq client, walks the file
+incrementally using ``pyrocq.get_root_state`` + chunked ``pyrocq.run``, attributing
 each error to its surrounding proof when possible.  The walk is fail-fast at
 the top level: it stops at the first inter-chunk / whole-file error (see
 :func:`collect_file_errors`) rather than reporting the cascade that follows a
 broken ``Require`` / ``Import`` / ``Notation``.
 
 The module is intentionally self-contained: it imports nothing from the
-rest of ``rocq_mcp``. ``pytanque`` is also optional — the ``PetanqueError``
+rest of ``rocq_mcp``. ``pyrocq`` is also optional — the ``RocqError``
 type is imported lazily inside :func:`collect_file_errors` so this module
-loads cleanly in environments without pytanque.
+loads cleanly in environments without pyrocq.
 
 Public surface:
     - :class:`ProofError`
@@ -23,6 +23,12 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = ["ProofError", "collect_file_errors"]
+
+# pyrocq's error codes for "the client gave up waiting for the server" and
+# "the server exited" (pyrocq.CLIENT_TIMEOUT / pyrocq.SERVER_DIED; literal so
+# that this module loads without pyrocq).
+_CLIENT_TIMEOUT = -33000
+_SERVER_DIED = -33001
 
 
 _WALKABLE_DETAILS = frozenset(
@@ -58,15 +64,15 @@ class ProofError:
 
     ``proof_name`` is ``None`` for top-level / inter-chunk errors (e.g. a
     broken ``Require Import``) and for the synthetic single-chunk fallback
-    used when ``pet.toc`` is unavailable.
+    used when ``pyrocq.toc`` is unavailable.
 
-    ``kind`` mirrors the coq-lsp ``detail`` string for named entries
+    ``kind`` mirrors the toc ``detail`` string for named entries
     (``"Theorem"`` / ``"Instance"`` / ...) and is the sentinel
     ``"<top-level>"`` for inter-chunk vernaculars or ``"<file>"`` for the
     whole-file fallback chunk.
 
     Line numbers are 0-based and inclusive on both ends, matching the
-    ranges produced by ``pet.toc``.
+    ranges produced by ``pyrocq.toc``.
     """
 
     proof_name: str | None
@@ -85,40 +91,50 @@ class ProofError:
 def _split_into_lines(source: str) -> list[str]:
     """Split ``source`` into lines preserving 0-based line indexing.
 
-    ``str.splitlines`` drops the trailing newline; this helper does too,
-    but it also guarantees ``[""]`` for an empty file so callers can take
+    Lines end on ``"\n"`` only, as in Rocq (``str.splitlines`` would also
+    split on ``\x0c``, ``\u2028``, ...).  A trailing newline does not start
+    a new line, and an empty file gives ``[""]`` so callers can take
     ``len(lines) - 1`` as ``last_line`` safely.
     """
     if not source:
         return [""]
-    return source.splitlines()
+    lines = source.split("\n")
+    if source.endswith("\n"):
+        lines.pop()
+    return lines
 
 
-def _safe_toc(pet: Any, file: str) -> list[Any] | None:
-    """Run ``pet.toc(file)``, returning ``None`` on any expected failure.
+def _doc_budget() -> float | None:
+    """The document-checking budget of the current pyrocq call (see
+    :func:`rocq_mcp.server.doc_budget`)."""
+    from rocq_mcp import server as _server
 
-    The two failure modes observed in practice are :class:`PetanqueError`
-    (parse failures inside coq-lsp) and :class:`TypeError` (raised by
-    pytanque itself when the response cannot be unpacked into the typed
-    structure).
+    return _server.doc_budget()
+
+
+def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
+    """Run ``pyrocq.toc(file)``, returning ``None`` on any expected failure.
+
+    The two expected failure modes are :class:`RocqError` (an error
+    reported by pyrocq-server, e.g. a parse failure) and
+    :class:`ValueError` (raised by the pyrocq client when the response
+    does not decode into the typed ``toc`` structure).
     """
     try:
-        from pytanque import PetanqueError  # type: ignore[import-not-found]
-    except ImportError:  # pragma: no cover - exercised only without pytanque
-        PetanqueError = ()  # type: ignore[assignment]
+        from pyrocq import RocqError  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover - exercised only without pyrocq
+        RocqError = ()  # type: ignore[assignment]
 
     try:
-        return pet.toc(file)
-    except PetanqueError:
-        return None
-    except TypeError:
+        return pyrocq.toc(file, timeout=_doc_budget())
+    except (RocqError, ValueError):
         return None
 
 
 def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
-    """Flatten, filter and dedupe walkable entries from ``pet.toc`` output.
+    """Flatten, filter and dedupe walkable entries from ``pyrocq.toc`` output.
 
-    ``pet.toc`` returns ``list[(section_name, list[TocElement])]``.  We
+    ``pyrocq.toc`` returns ``list[(section_name, list[TocElement])]``.  We
     flatten one level and recurse into ``children`` to surface entries
     that live inside ``Section``/``Module`` blocks.  Entries are kept
     only when:
@@ -127,7 +143,7 @@ def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
     * a non-empty ``name`` is present.
 
     Duplicates are collapsed by the key ``(name, start_line, detail)`` —
-    pet emits duplicate rows for constructors/fields and for mutual
+    pyrocq emits duplicate rows for constructors/fields and for mutual
     inductives sharing a range; we want a single chunk per proof.
     """
     flat: list[Any] = []
@@ -175,7 +191,7 @@ def _dedupe_and_sort_entries(toc_result: list[Any]) -> list[Any]:
 
 @dataclass(frozen=True)
 class _Chunk:
-    """A contiguous slice of the file submitted as one ``pet.run`` call."""
+    """A contiguous slice of the file submitted as one ``pyrocq.run`` call."""
 
     start_line: int
     end_line: int  # inclusive
@@ -258,12 +274,12 @@ def _chunk_text(lines: list[str], chunk: _Chunk) -> str:
 def collect_file_errors(
     file: str,
     source: str,
-    pet: Any,
+    pyrocq: Any,
     *,
     per_call_timeout: float = 5.0,
     max_errors: int = 20,
 ) -> list[ProofError] | None:
-    """Walk *file* via incremental ``pet.run`` chunked by toc.
+    """Walk *file* via incremental ``pyrocq.run`` chunked by toc.
 
     Returns:
         * ``None`` if the initial state cannot be obtained — the caller
@@ -271,7 +287,7 @@ def collect_file_errors(
         * ``[]`` if the walker found no errors.
         * ``list[ProofError]`` when errors were found.
 
-    ``per_call_timeout`` is the timeout passed to every ``pet.run`` call —
+    ``per_call_timeout`` is the timeout passed to every ``pyrocq.run`` call —
     mandatory because pathological tactics such as ``vm_compute`` can
     wedge the RPC indefinitely otherwise.
 
@@ -287,14 +303,14 @@ def collect_file_errors(
     own chunk and does not stop the walk).
     """
     try:
-        from pytanque import PetanqueError  # type: ignore[import-not-found]
+        from pyrocq import RocqError  # type: ignore[import-not-found]
     except ImportError:  # pragma: no cover
 
-        class PetanqueError(Exception):  # type: ignore[no-redef]
+        class RocqError(Exception):  # type: ignore[no-redef]
             code: int = -32003
             message: str = ""
 
-    toc_result = _safe_toc(pet, file)
+    toc_result = _safe_toc(pyrocq, file)
     if toc_result is None:
         entries: list[Any] = []
     else:
@@ -304,24 +320,63 @@ def collect_file_errors(
     lines = _split_into_lines(source)
 
     try:
-        state = pet.get_root_state(file)
+        state = pyrocq.get_root_state(file)
     except Exception:
         return None
 
     errors: list[ProofError] = []
-    # pytanque expects ``int`` seconds for the timeout kwarg; coerce when the
-    # caller's float is >= 1 to avoid the binding's TypeError, otherwise pass
-    # the sub-second float verbatim (the binding tolerates floats < 1).
-    timeout_arg = int(per_call_timeout) if per_call_timeout >= 1 else per_call_timeout
+    created: list[Any] = []  # states of the walk, released at the end
+    result = _walk(
+        pyrocq,
+        file,
+        chunks,
+        lines,
+        state,
+        errors,
+        created,
+        per_call_timeout,
+        max_errors,
+        RocqError,
+    )
+    # Released only when the walk ends normally: pyrocq-server is then idle
+    # and answers at once.  When an exception escapes (the client gave up
+    # waiting, the server died), a release would wait on a busy or dead
+    # server, and the caller kills it anyway, with all its states.
+    try:
+        pyrocq.release(created)
+    except Exception:
+        pass
+    return result
 
+
+def _walk(
+    pyrocq,
+    file,
+    chunks,
+    lines,
+    state,
+    errors,
+    created,
+    per_call_timeout,
+    max_errors,
+    RocqError,
+):  # noqa: ANN001
+    """The loop of :func:`collect_file_errors`."""
     for idx, chunk in enumerate(chunks):
         body = _chunk_text(lines, chunk)
         if not body.strip():
             continue
         try:
-            state = pet.run(state, body, timeout=timeout_arg)
-        except PetanqueError as e:
+            state = pyrocq.run(state, body, timeout=per_call_timeout)
+            created.append(state)
+        except RocqError as e:
             code = getattr(e, "code", -32003)
+            # Not an error in the file: the client gave up waiting for
+            # pyrocq-server (still busy with the chunk) or the server died.
+            # Stop the walk and let the caller handle it (reason="timeout"
+            # / crashed), as the other pyrocq tools do.
+            if code in (_CLIENT_TIMEOUT, _SERVER_DIED):
+                raise
             message = getattr(e, "message", "") or str(e)
             errors.append(
                 ProofError(
@@ -346,9 +401,18 @@ def collect_file_errors(
                 break
             if idx + 1 >= len(chunks):
                 break
-            resume_line = chunks[idx + 1].start_line
+            # Resume from the document's state at the end of the failed
+            # chunk: get_state_at_pos returns the state after the last
+            # sentence starting at or before the position.  (Asking for the
+            # start of the next chunk would return the state *after* its
+            # first sentence, e.g. its ``Lemma`` statement, when the chunks
+            # are not separated by a blank line.)
+            end = chunk.end_line
+            end_char = len(lines[end]) if end < len(lines) else 0
             try:
-                state = pet.get_state_at_pos(file, resume_line, 0)
+                state = pyrocq.get_state_at_pos(
+                    file, end, end_char, timeout=_doc_budget()
+                )
             except Exception:
                 break
 

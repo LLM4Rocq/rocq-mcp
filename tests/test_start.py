@@ -1,8 +1,8 @@
 """Tests for run_start() — the new unified session-start function.
 
 run_start() opens a proof context and returns a state_id.  Three modes:
-1. By theorem: file + theorem -> pet.start()
-2. By position: file + line + character -> pet.get_state_at_pos()
+1. By theorem: file + theorem -> pyrocq.start()
+2. By position: file + line + character -> pyrocq.get_state_at_pos()
 3. From imports: preamble -> _get_or_create_import_state()
 
 These tests replace the session-start portions of test_step.py and
@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import PET_AVAILABLE, _MockPetBase
+from tests.conftest import PYROCQ_AVAILABLE, _MockPyrocqBase
 
-pytestmark = pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+pytestmark = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
 
 # ---------------------------------------------------------------------------
@@ -44,11 +44,11 @@ def reset_state_table():
 
 @pytest.fixture
 def lifespan_state():
-    from rocq_mcp.server import _invalidate_pet
+    from rocq_mcp.server import _invalidate_pyrocq
 
     state = _make_lifespan_state()
     yield state
-    _invalidate_pet(state)
+    _invalidate_pyrocq(state)
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ class TestStartByPosition:
     ):
         """Pin the position semantics documented in ``rocq_start``.
 
-        Petanque's ``get_state_at_pos`` rounds the cursor *forward*
+        pyrocq's ``get_state_at_pos`` rounds the cursor *forward*
         through the sentence containing it.  This test probes every
         category of cursor placement against a known file and asserts
         which sentence has executed:
@@ -218,7 +218,7 @@ class TestStartByPosition:
         - After  ``reflexivity.``: ``proof_finished`` flips to True.
 
         Each of these is what the docstring promises will be reachable
-        from the corresponding cursor position; if petanque ever
+        from the corresponding cursor position; if pyrocq ever
         changes the rounding rule, this test will catch it before the
         docstring goes stale.
         """
@@ -386,10 +386,10 @@ class TestStartEdgeCases:
 # ---------------------------------------------------------------------------
 
 
-class TestStartProofFinished(_MockPetBase):
+class TestStartProofFinished(_MockPyrocqBase):
     """Test that rocq_start includes proof_finished in response.
 
-    This is a mock-based test that does not require pet, so we override
+    This is a mock-based test that does not require pyrocq, so we override
     the module-level pytestmark skip.
     """
 
@@ -405,16 +405,16 @@ class TestStartProofFinished(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.start.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.start.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -422,7 +422,9 @@ class TestStartProofFinished(_MockPetBase):
             with open(test_file, "w") as f:
                 f.write("Theorem foo : True. Proof. exact I. Qed.\n")
 
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result = await _interactive.run_start(
                     file="test.v",
                     theorem="foo",
@@ -445,16 +447,16 @@ class TestStartProofFinished(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=True, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.start.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.start.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -462,7 +464,9 @@ class TestStartProofFinished(_MockPetBase):
             with open(test_file, "w") as f:
                 f.write("Theorem foo : True. Proof. exact I. Qed.\n")
 
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result = await _interactive.run_start(
                     file="test.v",
                     theorem="foo",
@@ -485,16 +489,16 @@ class TestStartProofFinished(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -502,7 +506,9 @@ class TestStartProofFinished(_MockPetBase):
             with open(test_file, "w") as f:
                 f.write("Theorem foo : True.\nProof. exact I. Qed.\n")
 
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result = await _interactive.run_start(
                     file="test.v",
                     theorem="",
@@ -527,16 +533,16 @@ class TestStartProofFinished(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=True, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -544,7 +550,9 @@ class TestStartProofFinished(_MockPetBase):
             with open(test_file, "w") as f:
                 f.write("Theorem foo : True.\nProof. exact I. Qed.\n")
 
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result = await _interactive.run_start(
                     file="test.v",
                     theorem="",
@@ -568,20 +576,22 @@ class TestStartProofFinished(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result = await _interactive.run_start(
                     file="",
                     theorem="",
@@ -600,12 +610,12 @@ class TestStartProofFinished(_MockPetBase):
 # ---------------------------------------------------------------------------
 
 
-class TestForceRestart(_MockPetBase):
-    """Test that force_restart=True kills PET and clears state before starting."""
+class TestForceRestart(_MockPyrocqBase):
+    """Test that force_restart=True kills PYROCQ and clears state before starting."""
 
     @pytest.mark.asyncio
-    async def test_force_restart_calls_invalidate_pet(self):
-        """force_restart=True should call _invalidate_pet before _run_with_pet."""
+    async def test_force_restart_calls_invalidate_pyrocq(self):
+        """force_restart=True should call _invalidate_pyrocq before _run_with_pyrocq."""
         import os
         import tempfile
         from types import SimpleNamespace
@@ -615,16 +625,16 @@ class TestForceRestart(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.start.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.start.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -633,8 +643,10 @@ class TestForceRestart(_MockPetBase):
                 f.write("Theorem foo : True. Proof. exact I. Qed.\n")
 
             with (
-                patch.object(rocq_mcp.server, "_invalidate_pet") as mock_invalidate,
-                patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet),
+                patch.object(rocq_mcp.server, "_invalidate_pyrocq") as mock_invalidate,
+                patch.object(
+                    rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+                ),
             ):
                 result = await _interactive.run_start(
                     file="test.v",
@@ -649,7 +661,7 @@ class TestForceRestart(_MockPetBase):
 
     @pytest.mark.asyncio
     async def test_no_force_restart_skips_invalidate(self):
-        """force_restart=False (default) should NOT call _invalidate_pet."""
+        """force_restart=False (default) should NOT call _invalidate_pyrocq."""
         import os
         import tempfile
         from types import SimpleNamespace
@@ -659,16 +671,16 @@ class TestForceRestart(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.start.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.start.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -677,8 +689,10 @@ class TestForceRestart(_MockPetBase):
                 f.write("Theorem foo : True. Proof. exact I. Qed.\n")
 
             with (
-                patch.object(rocq_mcp.server, "_invalidate_pet") as mock_invalidate,
-                patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet),
+                patch.object(rocq_mcp.server, "_invalidate_pyrocq") as mock_invalidate,
+                patch.object(
+                    rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+                ),
             ):
                 result = await _interactive.run_start(
                     file="test.v",
@@ -704,16 +718,16 @@ class TestForceRestart(_MockPetBase):
         from rocq_mcp.interactive import _state_table
 
         mock_state = SimpleNamespace(st=42, proof_finished=False, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet._own_pgrp = False
-        mock_pet.start.return_value = mock_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.start.return_value = mock_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
         with tempfile.TemporaryDirectory() as ws:
@@ -722,7 +736,9 @@ class TestForceRestart(_MockPetBase):
                 f.write("Theorem foo : True. Proof. exact I. Qed.\n")
 
             # First start — creates a state entry
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result1 = await _interactive.run_start(
                     file="test.v",
                     theorem="foo",
@@ -733,7 +749,9 @@ class TestForceRestart(_MockPetBase):
             assert old_id in _state_table
 
             # Second start with force_restart — old state should be gone
-            with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+            with patch.object(
+                rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq
+            ):
                 result2 = await _interactive.run_start(
                     file="test.v",
                     theorem="foo",
@@ -742,7 +760,7 @@ class TestForceRestart(_MockPetBase):
                     force_restart=True,
                 )
             assert result2["success"] is True
-            # Old state ID should have been cleared by _invalidate_pet hooks
+            # Old state ID should have been cleared by _invalidate_pyrocq hooks
             assert old_id not in _state_table
 
 
@@ -752,7 +770,7 @@ class TestForceRestart(_MockPetBase):
 
 
 def _make_toc_elem(name: str, detail: str = "Theorem", line: int = 0):
-    """Mimic pytanque's TocElement for tests."""
+    """Mimic pyrocq's TocElement for tests."""
     from types import SimpleNamespace
 
     return SimpleNamespace(
@@ -767,37 +785,40 @@ def _make_toc_elem(name: str, detail: str = "Theorem", line: int = 0):
     )
 
 
-def _make_failing_pet(toc_return):
-    """Build a MagicMock pet whose ``start`` raises ``PetanqueError`` and
-    whose ``toc`` returns *toc_return*.
+def _make_failing_pyrocq(toc_return, code=None, message="Theorem not found: x"):
+    """Build a MagicMock pyrocq whose ``start`` raises ``RocqError`` and
+    whose ``toc`` returns *toc_return*.  *code* defaults to
+    ``THEOREM_NOT_FOUND``.
     """
     from unittest.mock import MagicMock
-    from pytanque import PetanqueError
+    from pyrocq import THEOREM_NOT_FOUND, RocqError
 
-    mock_pet = MagicMock()
-    mock_pet.process = MagicMock()
-    mock_pet.process.poll.return_value = None
-    mock_pet._own_pgrp = False
-    mock_pet.start.side_effect = PetanqueError(1, "Reference not found.")
-    mock_pet.toc.return_value = toc_return
-    return mock_pet
+    mock_pyrocq = MagicMock()
+    mock_pyrocq.process = MagicMock()
+    mock_pyrocq.process.poll.return_value = None
+    mock_pyrocq._own_pgrp = False
+    mock_pyrocq.start.side_effect = RocqError(
+        THEOREM_NOT_FOUND if code is None else code, message
+    )
+    mock_pyrocq.toc.return_value = toc_return
+    return mock_pyrocq
 
 
 @pytest.fixture
-def failing_pet_workspace(tmp_path):
+def failing_pyrocq_workspace(tmp_path):
     """Yield ``(tmp_path, test_file_path, lifespan_state_template)``.
 
-    Tests build a mock pet with ``_make_failing_pet`` and inject it into
-    ``lifespan_state`` plus ``patch.object(server, '_ensure_pet', ...)``.
+    Tests build a mock pyrocq with ``_make_failing_pyrocq`` and inject it into
+    ``lifespan_state`` plus ``patch.object(server, '_ensure_pyrocq', ...)``.
     """
     test_file = tmp_path / "test.v"
     test_file.write_text("Theorem t : True. Proof. exact I. Qed.\n")
     return tmp_path, test_file
 
 
-class TestStartNotFoundAvailableInFile(_MockPetBase):
-    """rocq_start: when pet.start raises (theorem not found), attach
-    ``available_in_file`` populated from pet.toc.
+class TestStartNotFoundAvailableInFile(_MockPyrocqBase):
+    """rocq_start: when pyrocq.start raises (theorem not found), attach
+    ``available_in_file`` populated from pyrocq.toc.
     """
 
     @pytest.fixture(autouse=True)
@@ -809,22 +830,22 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         _TOC_CACHE.clear()
 
     @staticmethod
-    def _lifespan_state(mock_pet):
+    def _lifespan_state(mock_pyrocq):
         return {
-            "pet_client": mock_pet,
-            "pet_timeout": 30.0,
+            "pyrocq_client": mock_pyrocq,
+            "pyrocq_timeout": 30.0,
             "current_workspace": "/tmp",
         }
 
     @pytest.mark.asyncio
-    async def test_not_found_attaches_available_in_file(self, failing_pet_workspace):
+    async def test_not_found_attaches_available_in_file(self, failing_pyrocq_workspace):
         from unittest.mock import patch
 
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
-        mock_pet = _make_failing_pet(
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq(
             [
                 (
                     "main",
@@ -837,12 +858,12 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
             ]
         )
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="my_thm_typoed",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         assert result["success"] is False
@@ -852,17 +873,17 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         assert "available_in_file_total" not in result
 
     @pytest.mark.asyncio
-    async def test_available_in_file_is_sorted(self, failing_pet_workspace):
+    async def test_available_in_file_is_sorted(self, failing_pyrocq_workspace):
         """The returned ``available_in_file`` list must be sorted."""
         from unittest.mock import patch
 
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
+        ws, _ = failing_pyrocq_workspace
         # Insert names out-of-order so the only way the result is sorted
         # is if the cache helper sorts.
-        mock_pet = _make_failing_pet(
+        mock_pyrocq = _make_failing_pyrocq(
             [
                 (
                     "main",
@@ -876,12 +897,12 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
             ]
         )
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="missing",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         names = result["available_in_file"]
@@ -889,7 +910,7 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         assert names == ["alpha", "beta", "my_thm", "zeta"]
 
     @pytest.mark.asyncio
-    async def test_truncation_marker_when_over_limit(self, failing_pet_workspace):
+    async def test_truncation_marker_when_over_limit(self, failing_pyrocq_workspace):
         """File with > 500 names → ``available_in_file_truncated`` set,
         ``available_in_file_total`` reports the actual count, list capped
         at 500.
@@ -899,16 +920,18 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
+        ws, _ = failing_pyrocq_workspace
         names = [f"name_{i:04d}" for i in range(750)]
-        mock_pet = _make_failing_pet([("main", [_make_toc_elem(n) for n in names])])
+        mock_pyrocq = _make_failing_pyrocq(
+            [("main", [_make_toc_elem(n) for n in names])]
+        )
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="missing",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         from rocq_mcp.interactive import _DEFAULT_TOC_LIMIT
@@ -927,7 +950,7 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
 
     @pytest.mark.asyncio
     async def test_truncation_marker_absent_when_under_limit(
-        self, failing_pet_workspace
+        self, failing_pyrocq_workspace
     ):
         """File with ≤ 500 names → no truncation marker fields, including
         no ``available_in_file_limit`` (the cap is only reported when it
@@ -938,16 +961,18 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
+        ws, _ = failing_pyrocq_workspace
         names = [f"name_{i:03d}" for i in range(200)]
-        mock_pet = _make_failing_pet([("main", [_make_toc_elem(n) for n in names])])
+        mock_pyrocq = _make_failing_pyrocq(
+            [("main", [_make_toc_elem(n) for n in names])]
+        )
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="missing",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         assert result["success"] is False
@@ -957,75 +982,113 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         assert len(result["available_in_file"]) == 200
 
     @pytest.mark.asyncio
-    async def test_not_found_reason_is_not_found(self, failing_pet_workspace):
+    async def test_not_found_reason_is_not_found(self, failing_pyrocq_workspace):
         """The ``reason`` for theorem-not-found must be ``"not_found"``,
-        not ``"crashed"`` (which conflates pet death with name lookup)."""
+        not ``"crashed"`` (which conflates pyrocq death with name lookup)."""
         from unittest.mock import patch
 
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
-        mock_pet = _make_failing_pet([("main", [_make_toc_elem("a")])])
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq([("main", [_make_toc_elem("a")])])
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="missing",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         assert result["success"] is False
         assert result["reason"] == "not_found"
 
     @pytest.mark.asyncio
-    async def test_toc_cache_hit_avoids_re_call(self, failing_pet_workspace):
-        """Two failures against the same file (same mtime) → pet.toc once."""
+    async def test_other_rocq_error_is_not_not_found(self, failing_pyrocq_workspace):
+        """Only THEOREM_NOT_FOUND maps to ``not_found``; any other RocqError
+        (e.g. a Rocq error while processing the file) keeps its real message
+        and gets ``_run_with_pyrocq``'s classification, without the symbol
+        list."""
+        from unittest.mock import patch
+
+        from pyrocq import ROCQ_ERROR
+
+        import rocq_mcp.server
+        import rocq_mcp.interactive as _interactive
+
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq(
+            [("main", [_make_toc_elem("a")])],
+            code=ROCQ_ERROR,
+            message="The term true has type bool.",
+        )
+        state = self._lifespan_state(mock_pyrocq)
+
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
+            result = await _interactive.run_start(
+                file="test.v",
+                theorem="t",
+                workspace=str(ws),
+                lifespan_state=state,
+            )
+
+        assert result["success"] is False
+        assert result["reason"] == "rocq_error"
+        assert result["error"] == "The term true has type bool."
+        assert "available_in_file" not in result
+        assert "pyrocq_restarted" not in result
+        mock_pyrocq.toc.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_toc_cache_hit_avoids_re_call(self, failing_pyrocq_workspace):
+        """Two failures against the same file (same mtime) → pyrocq.toc once."""
         from unittest.mock import patch
 
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, _ = failing_pet_workspace
-        mock_pet = _make_failing_pet(
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq(
             [("main", [_make_toc_elem("a"), _make_toc_elem("b")])]
         )
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             await _interactive.run_start(
                 file="test.v",
                 theorem="missing1",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
             await _interactive.run_start(
                 file="test.v",
                 theorem="missing2",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
-        assert mock_pet.toc.call_count == 1
+        assert mock_pyrocq.toc.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_toc_cache_invalidation_on_mtime_change(self, failing_pet_workspace):
-        """Mtime change → cache miss → pet.toc called again."""
+    async def test_toc_cache_invalidation_on_mtime_change(
+        self, failing_pyrocq_workspace
+    ):
+        """Mtime change → cache miss → pyrocq.toc called again."""
         import os
         from unittest.mock import patch
 
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        ws, test_file = failing_pet_workspace
-        mock_pet = _make_failing_pet([("main", [_make_toc_elem("a")])])
+        ws, test_file = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq([("main", [_make_toc_elem("a")])])
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             await _interactive.run_start(
                 file="test.v",
                 theorem="missing1",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
             # Bump mtime far enough that the new value is distinguishable
@@ -1037,14 +1100,14 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
                 file="test.v",
                 theorem="missing2",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
-        assert mock_pet.toc.call_count == 2
+        assert mock_pyrocq.toc.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_toc_pet_raises_returns_empty(self, failing_pet_workspace):
-        """When ``pet.toc`` raises, ``_toc_names_cached`` returns ``[]``
+    async def test_toc_pyrocq_raises_returns_empty(self, failing_pyrocq_workspace):
+        """When ``pyrocq.toc`` raises, ``_toc_names_cached`` returns ``[]``
         and no entry is cached (so a later retry can succeed).
         """
         from unittest.mock import patch
@@ -1053,17 +1116,17 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
         import rocq_mcp.interactive as _interactive
         from rocq_mcp.interactive import _TOC_CACHE
 
-        ws, _ = failing_pet_workspace
-        mock_pet = _make_failing_pet([])
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq([])
         # Override toc to raise.
-        mock_pet.toc.side_effect = RuntimeError("boom")
+        mock_pyrocq.toc.side_effect = RuntimeError("boom")
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_start(
                 file="test.v",
                 theorem="missing",
                 workspace=str(ws),
-                lifespan_state=self._lifespan_state(mock_pet),
+                lifespan_state=self._lifespan_state(mock_pyrocq),
             )
 
         assert result["success"] is False
@@ -1101,11 +1164,11 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
                 first_mtime = os.path.getmtime(first_path)
                 first_key = (first_path, first_mtime)
 
-                pet = MagicMock()
-                pet.toc.return_value = []
+                pyrocq = MagicMock()
+                pyrocq.toc.return_value = []
 
                 for p in paths:
-                    _toc_names_cached(pet, p)
+                    _toc_names_cached(pyrocq, p)
 
                 assert len(_TOC_CACHE) == _TOC_CACHE_MAX
                 assert first_key not in _TOC_CACHE
@@ -1129,7 +1192,7 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
 
 
 class TestTruncateNames:
-    """Unit tests for the _truncate_names helper (pure, no pet)."""
+    """Unit tests for the _truncate_names helper (pure, no pyrocq)."""
 
     def test_returns_all_when_under_limit(self):
         from rocq_mcp.interactive import _truncate_names
@@ -1166,23 +1229,23 @@ class TestTruncateNames:
 
 
 # ---------------------------------------------------------------------------
-# TestStartTimeoutForwarding: per-call timeout reaches _run_with_pet (no pet)
+# TestStartTimeoutForwarding: per-call timeout reaches _run_with_pyrocq (no pyrocq)
 # ---------------------------------------------------------------------------
 
 
 class TestStartTimeoutForwarding:
-    """Per-call ``timeout`` is plumbed from rocq_start to _run_with_pet.
+    """Per-call ``timeout`` is plumbed from rocq_start to _run_with_pyrocq.
 
-    Uses a mock-based test that doesn't require pet so it runs in CI
-    without coq-lsp. Verifies the contract that callers can override
-    the session-wide ROCQ_PET_TIMEOUT on a per-call basis.
+    Uses a mock-based test that doesn't require pyrocq so it runs in CI
+    without pyrocq-server. Verifies the contract that callers can override
+    the session-wide ROCQ_PYROCQ_TIMEOUT on a per-call basis.
     """
 
-    pytestmark = []  # override module-level pet skip
+    pytestmark = []  # override module-level pyrocq skip
 
     @pytest.mark.asyncio
     async def test_run_start_forwards_timeout(self, monkeypatch, tmp_path):
-        """run_start(timeout=X) forwards X to _run_with_pet."""
+        """run_start(timeout=X) forwards X to _run_with_pyrocq."""
         import rocq_mcp.server as srv
         from rocq_mcp.interactive import run_start
 
@@ -1190,12 +1253,12 @@ class TestStartTimeoutForwarding:
         vfile.write_text("Theorem t : True. Proof. exact I. Qed.\n")
         captured: dict = {}
 
-        async def fake_run_with_pet(fn, lifespan_state, tool, **kw):
+        async def fake_run_with_pyrocq(fn, lifespan_state, tool, **kw):
             captured.update(kw)
             captured["tool"] = tool
             return {"success": True, "state_id": 1}
 
-        monkeypatch.setattr(srv, "_run_with_pet", fake_run_with_pet)
+        monkeypatch.setattr(srv, "_run_with_pyrocq", fake_run_with_pyrocq)
 
         lifespan_state = _make_lifespan_state()
         await run_start(
@@ -1218,11 +1281,11 @@ class TestStartTimeoutForwarding:
         vfile.write_text("Theorem t : True. Proof. exact I. Qed.\n")
         captured: dict = {}
 
-        async def fake_run_with_pet(fn, lifespan_state, tool, **kw):
+        async def fake_run_with_pyrocq(fn, lifespan_state, tool, **kw):
             captured.update(kw)
             return {"success": True, "state_id": 1}
 
-        monkeypatch.setattr(srv, "_run_with_pet", fake_run_with_pet)
+        monkeypatch.setattr(srv, "_run_with_pyrocq", fake_run_with_pyrocq)
 
         lifespan_state = _make_lifespan_state()
         await run_start(
@@ -1234,7 +1297,7 @@ class TestStartTimeoutForwarding:
         assert captured.get("timeout") is None
 
     @pytest.mark.asyncio
-    async def test_wrapper_clamps_to_pet_timeout_cap(self, monkeypatch, tmp_path):
+    async def test_wrapper_clamps_to_pyrocq_timeout_cap(self, monkeypatch, tmp_path):
         """rocq_start clamps timeout to ROCQ_QUERY_TIMEOUT_CAP and echoes it."""
         from types import SimpleNamespace
 
@@ -1251,7 +1314,7 @@ class TestStartTimeoutForwarding:
 
         monkeypatch.setattr(srv, "run_start", fake_run_start)
 
-        ctx = SimpleNamespace(lifespan_context={"pet_timeout": 30.0})
+        ctx = SimpleNamespace(lifespan_context={"pyrocq_timeout": 30.0})
         result = await srv.rocq_start(
             file="t.v",
             theorem="t",
@@ -1280,7 +1343,7 @@ class TestStartTimeoutForwarding:
 
         monkeypatch.setattr(srv, "run_start", fake_run_start)
 
-        ctx = SimpleNamespace(lifespan_context={"pet_timeout": 30.0})
+        ctx = SimpleNamespace(lifespan_context={"pyrocq_timeout": 30.0})
         result = await srv.rocq_start(
             file="t.v",
             theorem="t",

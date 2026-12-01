@@ -5,16 +5,16 @@ TestParseCompilerErrorPositions: structured error position parsing
 TestValidateWorkspace: workspace containment + existence checks
 TestParseProjectFlags: _RocqProject / _CoqProject parsing
 TestParseDuneFlags: dune project detection via dune coq top
-TestForceReleasePetLock: _force_release_pet_lock deadlock recovery
+TestForceReleasePyrocqLock: _force_release_pyrocq_lock deadlock recovery
 TestReconstructTacticPath: state table chain walk + completeness flag
 TestFormatGoals: goal formatting, truncation by count and length
 TestRunCheckBodySizeLimit: run_check body size rejection
 TestStateTableEviction: eviction logic + expired/nonexistent error messages
-TestPetInvalidationHooks: invalidation hooks clear state table + import cache
+TestPyrocqInvalidationHooks: invalidation hooks clear state table + import cache
 TestRunCheckBodyWithinLimit: run_check body within size limit passes check
-TestKillPet: _kill_pet process termination (signals, escalation, FD cleanup)
-TestEnsurePetHooks: _ensure_pet invalidation hooks on dead pet detection
-TestRunWithPetExceptionHandling: _run_with_pet PetanqueError/BrokenPipe/FileNotFound paths
+TestKillPyrocq: _kill_pyrocq process termination (signals, escalation, FD cleanup)
+TestEnsurePyrocqHooks: _ensure_pyrocq invalidation hooks on dead pyrocq detection
+TestRunWithPyrocqExceptionHandling: _run_with_pyrocq exception paths
 TestFormatGoalsDefField: _format_goals hypothesis def_ field rendering
 """
 
@@ -31,13 +31,13 @@ import pytest
 
 from rocq_mcp.server import (
     _find_project_root_from_file,
-    _force_release_pet_lock,
+    _force_release_pyrocq_lock,
     _merge_partial_state,
     _parse_dune_flags,
     _parse_project_flags,
-    _PetLockTimeout,
+    _PyrocqLockTimeout,
     _resolve_call_timeout,
-    _run_with_pet,
+    _run_with_pyrocq,
     _validate_workspace,
 )
 from rocq_mcp.compile import (
@@ -300,17 +300,17 @@ class TestValidateWorkspace:
 
 class TestResolveCallTimeout:
     """Test _resolve_call_timeout: clamp-and-resolve helper shared by every
-    pet-routed wrapper.  Locks in the (effective_timeout, clamped) contract
+    pyrocq-routed wrapper.  Locks in the (effective_timeout, clamped) contract
     that the wrappers depend on for the ``clamped_timeout`` echo."""
 
-    def test_zero_falls_through_to_pet_timeout(self):
+    def test_zero_falls_through_to_pyrocq_timeout(self):
         """timeout=0 (the default) → (None, False), so the caller falls back
-        to ``ROCQ_PET_TIMEOUT``."""
+        to ``ROCQ_PYROCQ_TIMEOUT``."""
         effective, clamped = _resolve_call_timeout(0)
         assert effective is None
         assert clamped is False
 
-    def test_negative_falls_through_to_pet_timeout(self):
+    def test_negative_falls_through_to_pyrocq_timeout(self):
         """A negative timeout is treated like the default sentinel."""
         effective, clamped = _resolve_call_timeout(-1)
         assert effective is None
@@ -577,7 +577,7 @@ class TestParseDuneFlags:
             mock_run.return_value = mock.Mock(returncode=0, stdout=fake_output)
             flags = _parse_dune_flags(tmp_path)
         assert flags == ["-R", "_build/default/mylib", "mylib", "-Q", ".", "Test"]
-        # Verify _RocqProject was written for coq-lsp.
+        # Verify _RocqProject was written for pyrocq-server.
         proj = tmp_path / "_RocqProject"
         assert proj.is_file()
         content = proj.read_text()
@@ -928,7 +928,7 @@ class TestParseDuneFlags:
         """A ``(rocq.theory ...)`` project (``dune coq top`` fails) uses ``rocq top``.
 
         Modern ``(using rocq ...)`` dune projects were otherwise undetected,
-        so pet fell back to a single-theory load path and cross-theory
+        so pyrocq fell back to a single-theory load path and cross-theory
         ``Require``s silently failed.
         """
         (tmp_path / "dune-project").write_text("(lang dune 3.21)\n(using rocq 0.11)\n")
@@ -1189,7 +1189,7 @@ class TestWrapperWorkspaceAutoDetect:
 
         proj, f = project_with_file
         seen = self._setup_spies(monkeypatch)
-        ctx = _MockContext({"pet_client": None, "pet_timeout": 30.0})
+        ctx = _MockContext({"pyrocq_client": None, "pyrocq_timeout": 30.0})
 
         tool = getattr(_server, tool_name)
         await tool(file=str(f), ctx=ctx, **extra_kwargs)
@@ -1205,7 +1205,7 @@ class TestWrapperWorkspaceAutoDetect:
 
         _proj, f = project_with_file
         seen = self._setup_spies(monkeypatch)
-        ctx = _MockContext({"pet_client": None, "pet_timeout": 30.0})
+        ctx = _MockContext({"pyrocq_client": None, "pyrocq_timeout": 30.0})
 
         explicit = "/some/other/dir"
         await _server.rocq_toc(file=str(f), workspace=explicit, ctx=ctx)
@@ -1292,7 +1292,6 @@ class TestWorkspaceWarning:
             "run_query",
             "run_assumptions",
             "run_toc",
-            "run_notations",
             "run_start",
         ):
             monkeypatch.setattr(_server, impl, stub)
@@ -1316,7 +1315,7 @@ class TestWorkspaceWarning:
     def _ctx(self):
         from tests.conftest import _MockContext
 
-        return _MockContext({"pet_client": None, "pet_timeout": 30.0})
+        return _MockContext({"pyrocq_client": None, "pyrocq_timeout": 30.0})
 
     # ---- explicit workspace= without marker → warning fires --------------
 
@@ -1336,7 +1335,6 @@ class TestWorkspaceWarning:
             ("rocq_query", {"command": "Check nat."}),
             ("rocq_assumptions", {"name": "t", "file": "foo.v"}),
             ("rocq_toc", {"file": "foo.v"}),
-            ("rocq_notations", {"statement": "True"}),
             ("rocq_start", {"file": "foo.v", "theorem": "t"}),
         ],
     )
@@ -1376,7 +1374,6 @@ class TestWorkspaceWarning:
             ("rocq_query", {"command": "Check nat."}),
             ("rocq_assumptions", {"name": "t", "file": "foo.v"}),
             ("rocq_toc", {"file": "foo.v"}),
-            ("rocq_notations", {"statement": "True"}),
             ("rocq_start", {"file": "foo.v", "theorem": "t"}),
         ],
     )
@@ -1477,31 +1474,31 @@ class TestWorkspaceWarning:
 
 
 # =========================================================================
-# _force_release_pet_lock — deadlock recovery
+# _force_release_pyrocq_lock — deadlock recovery
 # =========================================================================
 
 
-class TestForceReleasePetLock:
-    """Tests for _force_release_pet_lock deadlock recovery."""
+class TestForceReleasePyrocqLock:
+    """Tests for _force_release_pyrocq_lock deadlock recovery."""
 
     @pytest.fixture(autouse=True)
-    def _restore_pet_lock(self):
-        """Save and restore _pet_lock to prevent cross-test contamination."""
+    def _restore_pyrocq_lock(self):
+        """Save and restore _pyrocq_lock to prevent cross-test contamination."""
         import rocq_mcp.server as srv
 
-        original = srv._pet_lock
+        original = srv._pyrocq_lock
         yield
-        srv._pet_lock = original
+        srv._pyrocq_lock = original
 
     @pytest.mark.asyncio
     async def test_unlocked_is_noop(self):
-        """When lock is free, _force_release_pet_lock is a no-op."""
+        """When lock is free, _force_release_pyrocq_lock is a no-op."""
         import rocq_mcp.server as srv
 
-        old_lock = srv._pet_lock
-        await _force_release_pet_lock()
+        old_lock = srv._pyrocq_lock
+        await _force_release_pyrocq_lock()
         # Lock should still be the same object (not replaced)
-        assert srv._pet_lock is old_lock
+        assert srv._pyrocq_lock is old_lock
         # Lock must still be usable (not left in acquired state)
         assert old_lock.acquire(timeout=0.1)
         old_lock.release()
@@ -1511,16 +1508,16 @@ class TestForceReleasePetLock:
         """When lock is held by another thread, replaces with fresh lock."""
         import rocq_mcp.server as srv
 
-        old_lock = srv._pet_lock
+        old_lock = srv._pyrocq_lock
         # Simulate an orphaned thread holding the lock
         old_lock.acquire()
         try:
-            await _force_release_pet_lock()
+            await _force_release_pyrocq_lock()
             # Global lock should be replaced with a new one
-            assert srv._pet_lock is not old_lock
+            assert srv._pyrocq_lock is not old_lock
             # New lock should be acquirable
-            assert srv._pet_lock.acquire(timeout=0.1)
-            srv._pet_lock.release()
+            assert srv._pyrocq_lock.acquire(timeout=0.1)
+            srv._pyrocq_lock.release()
         finally:
             old_lock.release()
 
@@ -1529,11 +1526,11 @@ class TestForceReleasePetLock:
         """Orphaned thread releasing old lock doesn't affect new global lock."""
         import rocq_mcp.server as srv
 
-        old_lock = srv._pet_lock
+        old_lock = srv._pyrocq_lock
         old_lock.acquire()
 
-        await _force_release_pet_lock()
-        new_lock = srv._pet_lock
+        await _force_release_pyrocq_lock()
+        new_lock = srv._pyrocq_lock
         assert new_lock is not old_lock
 
         # Simulate orphaned thread waking up and releasing old lock
@@ -1551,7 +1548,7 @@ class TestForceReleasePetLock:
         acquired_event = threading.Event()
 
         def simulate_execute():
-            lock = srv._pet_lock  # capture local ref like _execute does
+            lock = srv._pyrocq_lock  # capture local ref like _execute does
             lock.acquire()
             acquired_event.set()
             try:
@@ -1563,19 +1560,19 @@ class TestForceReleasePetLock:
         t = threading.Thread(target=simulate_execute)
         t.start()
         acquired_event.wait(timeout=2)  # deterministic sync
-        # Replace global (simulating _force_release_pet_lock)
-        srv._pet_lock = threading.Lock()
+        # Replace global (simulating _force_release_pyrocq_lock)
+        srv._pyrocq_lock = threading.Lock()
         t.join(timeout=2)
 
         assert results == ["completed"]
 
-    def test_pet_lock_timeout_is_not_asyncio_timeout(self):
-        """_PetLockTimeout is NOT caught by except asyncio.TimeoutError."""
-        with pytest.raises(_PetLockTimeout):
+    def test_pyrocq_lock_timeout_is_not_asyncio_timeout(self):
+        """_PyrocqLockTimeout is NOT caught by except asyncio.TimeoutError."""
+        with pytest.raises(_PyrocqLockTimeout):
             try:
-                raise _PetLockTimeout("test")
+                raise _PyrocqLockTimeout("test")
             except asyncio.TimeoutError:
-                pytest.fail("_PetLockTimeout must not be caught as TimeoutError")
+                pytest.fail("_PyrocqLockTimeout must not be caught as TimeoutError")
 
 
 class TestReconstructTacticPath:
@@ -2032,25 +2029,25 @@ class TestStateTableEviction:
 
 
 class TestSetWorkspaceIfNeededDuneSideEffect:
-    """The pet path must trigger _parse_project_flags so dune-derived
-    _RocqProject is on disk before pet.set_workspace runs."""
+    """The pyrocq path must trigger _parse_project_flags so dune-derived
+    _RocqProject is on disk before pyrocq.set_workspace runs."""
 
     def test_writes_rocqproject_for_dune_workspace(self, tmp_path):
         """First call on a fresh dune workspace: _parse_project_flags
-        runs (writing _RocqProject) before pet.set_workspace."""
+        runs (writing _RocqProject) before pyrocq.set_workspace."""
         from rocq_mcp.server import _set_workspace_if_needed
 
         (tmp_path / "dune-project").write_text("(lang dune 3.8)\n")
         (tmp_path / "dune").write_text("(coq.theory (name only))\n")
         (tmp_path / "x.v").write_text("")
-        # Pet stub records call ordering.
+        # Pyrocq stub records call ordering.
         order: list[str] = []
 
-        class _MockPet:
+        class _MockPyrocq:
             def set_workspace(self, debug=False, dir=None):
                 order.append("set_workspace")
-                # By the time pet.set_workspace runs, _RocqProject must
-                # already be on disk so coq-lsp picks it up.
+                # By the time pyrocq.set_workspace runs, _RocqProject must
+                # already be on disk so pyrocq-server picks it up.
                 assert (tmp_path / "_RocqProject").is_file()
 
         with mock.patch("rocq_mcp.server.subprocess.run") as mock_run:
@@ -2058,12 +2055,12 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
                 returncode=0, stdout="-Q _build/default/only only"
             )
             state: dict = {}
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
         assert order == ["set_workspace"]
         assert (tmp_path / "_RocqProject").is_file()
 
     def test_idempotent_for_unchanged_workspace(self, tmp_path):
-        """Repeat calls with the same workspace skip pet.set_workspace
+        """Repeat calls with the same workspace skip pyrocq.set_workspace
         (and therefore the dune side effect runs only once)."""
         from rocq_mcp.server import _set_workspace_if_needed
 
@@ -2072,7 +2069,7 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
         (tmp_path / "x.v").write_text("")
         calls: list = []
 
-        class _MockPet:
+        class _MockPyrocq:
             def set_workspace(self, debug=False, dir=None):
                 calls.append(dir)
 
@@ -2081,19 +2078,19 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
                 returncode=0, stdout="-Q _build/default/only only"
             )
             state: dict = {}
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
         # Second call short-circuits via the current_workspace cache.
         assert len(calls) == 1
 
 
 # =========================================================================
-# Pet invalidation hooks
+# Pyrocq invalidation hooks
 # =========================================================================
 
 
-class TestPetInvalidationHooks:
-    """Test that pet invalidation hooks clear state table and import cache."""
+class TestPyrocqInvalidationHooks:
+    """Test that pyrocq invalidation hooks clear state table and import cache."""
 
     @pytest.fixture(autouse=True)
     def _clean(self):
@@ -2137,16 +2134,16 @@ class TestPetInvalidationHooks:
         assert len(_import_cache) == 0
 
     def test_hooks_registered_in_server(self):
-        """Both hooks are registered in _pet_invalidation_hooks."""
+        """Both hooks are registered in _pyrocq_invalidation_hooks."""
         import rocq_mcp.server as srv
         from rocq_mcp.interactive import _state_invalidate_all, _invalidate_import_cache
 
-        hook_funcs = srv._pet_invalidation_hooks
+        hook_funcs = srv._pyrocq_invalidation_hooks
         assert _state_invalidate_all in hook_funcs
         assert _invalidate_import_cache in hook_funcs
 
-    def test_invalidate_pet_calls_hooks(self):
-        """_invalidate_pet triggers hooks that clear state table and import cache."""
+    def test_invalidate_pyrocq_calls_hooks(self):
+        """_invalidate_pyrocq triggers hooks that clear state table and import cache."""
         import rocq_mcp.server as srv
         from rocq_mcp.interactive import (
             _state_add,
@@ -2173,10 +2170,10 @@ class TestPetInvalidationHooks:
         _import_cache["key"] = "value"
         assert len(_import_cache) > 0
 
-        # Call _invalidate_pet (no real pet, so pet_client is None)
+        # Call _invalidate_pyrocq (no real pyrocq, so pyrocq_client is None)
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
-        srv._invalidate_pet(lifespan_state)
+        srv._invalidate_pyrocq(lifespan_state)
 
         # Both should be cleared
         assert len(_state_table) == 0
@@ -2215,7 +2212,7 @@ class TestRunCheckBodyWithinLimit:
         lifespan_state = make_lifespan_state()
 
         # Body within limit - should NOT be rejected by size check
-        # (will fail for other reasons like no pet, but that's fine)
+        # (will fail for other reasons like no pyrocq, but that's fine)
         small_body = "x" * 100
         result = await run_check(
             body=small_body,
@@ -2274,288 +2271,320 @@ class TestRunCheckBodyWithinLimit:
 
 
 # =========================================================================
-# _kill_pet — process termination
+# _kill_pyrocq — process termination
 # =========================================================================
 
 
-class TestKillPet:
-    """Unit tests for _kill_pet process termination."""
+class TestKillPyrocq:
+    """Unit tests for _kill_pyrocq process termination."""
 
-    def test_kill_pet_none(self):
-        """_kill_pet with None pet is a no-op."""
-        from rocq_mcp.server import _kill_pet
-
-        _kill_pet(None)  # Should not raise
-
-    def test_kill_pet_none_process(self):
-        """_kill_pet with pet.process=None is a no-op."""
-        from rocq_mcp.server import _kill_pet
-
-        class FakePet:
-            process = None
-
-        _kill_pet(FakePet())  # Should not raise
-
-    def test_kill_pet_already_dead_skips_signals(self):
-        """_kill_pet skips signals if process already exited (PID reuse guard)."""
-        from rocq_mcp.server import _kill_pet
+    def test_kill_never_signals_a_foreign_process_group(self):
+        """A mock (or any client) whose ``_own_pgrp`` is not exactly True, or
+        whose group is init's (1) or ours, must never get a group signal:
+        a MagicMock's pid converts to 1, and killpg(1, ...) on Linux took
+        down the CI runner."""
+        import os
         from unittest.mock import MagicMock, patch
 
-        pet = MagicMock()
-        pet.process.poll.return_value = 0  # Already exited
-        pet.process.stdin = MagicMock()
-        pet.process.stdout = MagicMock()
-        pet.process.stderr = MagicMock()
-        pet._own_pgrp = True
+        from rocq_mcp.server import _kill_pyrocq
+
+        cases = []
+        m = MagicMock()  # _own_pgrp is a truthy MagicMock, pid -> 1
+        m.process.poll.return_value = None
+        cases.append((m, None))
+        m = MagicMock()
+        m._own_pgrp = True
+        m.process.poll.return_value = None
+        cases.append((m, 1))  # init's group
+        m = MagicMock()
+        m._own_pgrp = True
+        m.process.poll.return_value = None
+        cases.append((m, os.getpgrp()))  # our own group
+        for pyrocq, pgid in cases:
+            with (
+                patch("rocq_mcp.server.os.killpg") as killpg,
+                patch("rocq_mcp.server.os.getpgid", return_value=pgid),
+            ):
+                _kill_pyrocq(pyrocq)
+            killpg.assert_not_called()
+            pyrocq.process.terminate.assert_called_once()
+
+    def test_kill_pyrocq_none(self):
+        """_kill_pyrocq with None pyrocq is a no-op."""
+        from rocq_mcp.server import _kill_pyrocq
+
+        _kill_pyrocq(None)  # Should not raise
+
+    def test_kill_pyrocq_none_process(self):
+        """_kill_pyrocq with pyrocq.process=None is a no-op."""
+        from rocq_mcp.server import _kill_pyrocq
+
+        class FakePyrocq:
+            process = None
+
+        _kill_pyrocq(FakePyrocq())  # Should not raise
+
+    def test_kill_pyrocq_already_dead_skips_signals(self):
+        """_kill_pyrocq skips signals if process already exited (PID reuse guard)."""
+        from rocq_mcp.server import _kill_pyrocq
+        from unittest.mock import MagicMock, patch
+
+        pyrocq = MagicMock()
+        pyrocq.process.poll.return_value = 0  # Already exited
+        pyrocq.process.stdin = MagicMock()
+        pyrocq.process.stdout = MagicMock()
+        pyrocq.process.stderr = MagicMock()
+        pyrocq._own_pgrp = True
 
         with patch("rocq_mcp.server.os.killpg") as mock_killpg:
-            _kill_pet(pet)
+            _kill_pyrocq(pyrocq)
             mock_killpg.assert_not_called()  # No signals sent
 
         # But FDs should still be closed
-        pet.process.stdin.close.assert_called_once()
-        pet.process.stdout.close.assert_called_once()
-        pet.process.stderr.close.assert_called_once()
+        pyrocq.process.stdin.close.assert_called_once()
+        pyrocq.process.stdout.close.assert_called_once()
+        pyrocq.process.stderr.close.assert_called_once()
 
-    def test_kill_pet_with_own_pgrp_sends_sigterm(self):
-        """_kill_pet with _own_pgrp=True uses os.killpg(SIGTERM)."""
-        from rocq_mcp.server import _kill_pet
+    def test_kill_pyrocq_with_own_pgrp_sends_sigterm(self):
+        """_kill_pyrocq with _own_pgrp=True uses os.killpg(SIGTERM)."""
+        from rocq_mcp.server import _kill_pyrocq
         from unittest.mock import MagicMock, patch
         import signal
 
-        pet = MagicMock()
-        pet.process.poll.return_value = None  # Still running
-        pet.process.pid = 12345
-        pet.process.wait.return_value = 0  # Exits after SIGTERM
-        pet.process.stdin = MagicMock()
-        pet.process.stdout = MagicMock()
-        pet.process.stderr = MagicMock()
-        pet._own_pgrp = True
+        pyrocq = MagicMock()
+        pyrocq.process.poll.return_value = None  # Still running
+        pyrocq.process.pid = 12345
+        pyrocq.process.wait.return_value = 0  # Exits after SIGTERM
+        pyrocq.process.stdin = MagicMock()
+        pyrocq.process.stdout = MagicMock()
+        pyrocq.process.stderr = MagicMock()
+        pyrocq._own_pgrp = True
 
         with (
             patch("rocq_mcp.server.os.getpgid", return_value=12345) as mock_getpgid,
             patch("rocq_mcp.server.os.killpg") as mock_killpg,
         ):
-            _kill_pet(pet)
+            _kill_pyrocq(pyrocq)
             mock_killpg.assert_called_once_with(12345, signal.SIGTERM)
 
-    def test_kill_pet_without_own_pgrp_uses_terminate(self):
-        """_kill_pet with _own_pgrp=False uses process.terminate()."""
-        from rocq_mcp.server import _kill_pet
+    def test_kill_pyrocq_without_own_pgrp_uses_terminate(self):
+        """_kill_pyrocq with _own_pgrp=False uses process.terminate()."""
+        from rocq_mcp.server import _kill_pyrocq
         from unittest.mock import MagicMock
 
-        pet = MagicMock()
-        pet.process.poll.return_value = None  # Still running
-        pet.process.wait.return_value = 0
-        pet.process.stdin = MagicMock()
-        pet.process.stdout = MagicMock()
-        pet.process.stderr = MagicMock()
-        pet._own_pgrp = False
+        pyrocq = MagicMock()
+        pyrocq.process.poll.return_value = None  # Still running
+        pyrocq.process.wait.return_value = 0
+        pyrocq.process.stdin = MagicMock()
+        pyrocq.process.stdout = MagicMock()
+        pyrocq.process.stderr = MagicMock()
+        pyrocq._own_pgrp = False
 
-        _kill_pet(pet)
-        pet.process.terminate.assert_called_once()
+        _kill_pyrocq(pyrocq)
+        pyrocq.process.terminate.assert_called_once()
 
-    def test_kill_pet_escalates_to_sigkill(self):
-        """_kill_pet escalates to SIGKILL if SIGTERM doesn't work."""
-        from rocq_mcp.server import _kill_pet
+    def test_kill_pyrocq_escalates_to_sigkill(self):
+        """_kill_pyrocq escalates to SIGKILL if SIGTERM doesn't work."""
+        from rocq_mcp.server import _kill_pyrocq
         from unittest.mock import MagicMock, patch
         import signal
         import subprocess
 
-        pet = MagicMock()
-        pet.process.poll.return_value = None  # Still running
-        pet.process.pid = 12345
+        pyrocq = MagicMock()
+        pyrocq.process.poll.return_value = None  # Still running
+        pyrocq.process.pid = 12345
         # First wait raises TimeoutExpired, second succeeds
-        pet.process.wait.side_effect = [
+        pyrocq.process.wait.side_effect = [
             subprocess.TimeoutExpired("rocq", 2),
             0,
         ]
-        pet.process.stdin = MagicMock()
-        pet.process.stdout = MagicMock()
-        pet.process.stderr = MagicMock()
-        pet._own_pgrp = True
+        pyrocq.process.stdin = MagicMock()
+        pyrocq.process.stdout = MagicMock()
+        pyrocq.process.stderr = MagicMock()
+        pyrocq._own_pgrp = True
 
         with (
             patch("rocq_mcp.server.os.getpgid", return_value=12345),
             patch("rocq_mcp.server.os.killpg") as mock_killpg,
         ):
-            _kill_pet(pet)
+            _kill_pyrocq(pyrocq)
             assert mock_killpg.call_count == 2
             mock_killpg.assert_any_call(12345, signal.SIGTERM)
             mock_killpg.assert_any_call(12345, signal.SIGKILL)
 
 
 # =========================================================================
-# _ensure_pet — invalidation hooks on dead pet
+# _ensure_pyrocq — invalidation hooks on dead pyrocq
 # =========================================================================
 
 
-class TestEnsurePetHooks:
-    """Test that _ensure_pet calls invalidation hooks when pet is dead."""
+class TestEnsurePyrocqHooks:
+    """Test that _ensure_pyrocq calls invalidation hooks when pyrocq is dead."""
 
-    def test_hooks_called_on_dead_pet_detection(self):
-        """When _ensure_pet finds a dead pet, it calls _kill_pet and hooks."""
+    def test_hooks_called_on_dead_pyrocq_detection(self):
+        """When _ensure_pyrocq finds a dead pyrocq, it calls _kill_pyrocq and hooks."""
         import rocq_mcp.server as server
         from unittest.mock import MagicMock, patch
 
         hook_calls = []
-        original_hooks = list(server._pet_invalidation_hooks)
-        server._pet_invalidation_hooks.append(lambda: hook_calls.append("called"))
+        original_hooks = list(server._pyrocq_invalidation_hooks)
+        server._pyrocq_invalidation_hooks.append(lambda: hook_calls.append("called"))
 
-        dead_pet = MagicMock()
-        dead_pet.process.poll.return_value = 1  # Dead
-        dead_pet.process.stdin = MagicMock()
-        dead_pet.process.stdout = MagicMock()
-        dead_pet.process.stderr = MagicMock()
-        dead_pet._own_pgrp = False
+        dead_pyrocq = MagicMock()
+        dead_pyrocq.process.poll.return_value = 1  # Dead
+        dead_pyrocq.process.stdin = MagicMock()
+        dead_pyrocq.process.stdout = MagicMock()
+        dead_pyrocq.process.stderr = MagicMock()
+        dead_pyrocq._own_pgrp = False
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = dead_pet
+        lifespan_state["pyrocq_client"] = dead_pyrocq
 
         try:
-            # Mock pytanque import to avoid real subprocess
-            mock_pytanque = MagicMock()
-            mock_new_pet = MagicMock()
-            mock_new_pet.process = MagicMock()
-            mock_new_pet.process.pid = 99999
-            mock_pytanque.Pytanque.return_value = mock_new_pet
-            mock_pytanque.PytanqueMode = MagicMock()
+            # Mock pyrocq import to avoid real subprocess
+            mock_pyrocq = MagicMock()
+            mock_new_pyrocq = MagicMock()
+            mock_new_pyrocq.process = MagicMock()
+            mock_new_pyrocq.process.pid = 99999
+            mock_pyrocq.Pyrocq.return_value = mock_new_pyrocq
 
-            with patch.dict("sys.modules", {"pytanque": mock_pytanque}):
-                server._ensure_pet(lifespan_state)
+            with patch.dict("sys.modules", {"pyrocq": mock_pyrocq}):
+                server._ensure_pyrocq(lifespan_state)
 
-            assert "called" in hook_calls, "Invalidation hooks should fire on dead pet"
-            assert lifespan_state["pet_client"] is mock_new_pet
+            assert (
+                "called" in hook_calls
+            ), "Invalidation hooks should fire on dead pyrocq"
+            assert lifespan_state["pyrocq_client"] is mock_new_pyrocq
         finally:
-            server._pet_invalidation_hooks[:] = original_hooks
+            server._pyrocq_invalidation_hooks[:] = original_hooks
 
 
 # =========================================================================
-# _run_with_pet — exception handling paths
+# _run_with_pyrocq — exception handling paths
 # =========================================================================
 
 
-class TestRunWithPetExceptionHandling:
-    """Tests for _run_with_pet exception handling paths."""
+class TestRunWithPyrocqExceptionHandling:
+    """Tests for _run_with_pyrocq exception handling paths."""
 
     @pytest.fixture(autouse=True)
     def _reset_semaphore(self):
         """Reset the global semaphore so tests don't interfere."""
         import rocq_mcp.server as srv
 
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.mark.asyncio
-    async def test_petanque_error_dead_pet_returns_pet_restarted(self):
-        """PetanqueError + dead pet -> pet_restarted: True."""
+    async def test_rocq_error_dead_pyrocq_returns_pyrocq_restarted(self):
+        """RocqError + dead pyrocq -> pyrocq_restarted: True."""
         from unittest.mock import MagicMock
 
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
-        # Create a mock pet that appears dead (poll returns non-None)
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = 1  # dead
-        mock_pet.process.stdin = None
-        mock_pet.process.stdout = None
-        mock_pet.process.stderr = None
-        mock_pet._own_pgrp = False
+        # Create a mock pyrocq that appears dead (poll returns non-None)
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = 1  # dead
+        mock_pyrocq.process.stdin = None
+        mock_pyrocq.process.stdout = None
+        mock_pyrocq.process.stderr = None
+        mock_pyrocq._own_pgrp = False
 
-        lifespan_state = make_lifespan_state(pet_timeout=10.0)
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10.0)
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
-        def fn_that_raises(pet):
-            raise PetanqueError(1, "Connection lost")
+        def fn_that_raises(pyrocq):
+            raise RocqError(1, "Connection lost")
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("rocq_mcp.server._ensure_pet", lambda ls: mock_pet)
-            result = await _run_with_pet(fn_that_raises, lifespan_state, "Test")
+            mp.setattr("rocq_mcp.server._ensure_pyrocq", lambda ls: mock_pyrocq)
+            result = await _run_with_pyrocq(fn_that_raises, lifespan_state, "Test")
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
-        assert "Pet process died" in result["error"]
+        assert result.get("pyrocq_restarted") is True
+        assert "Pyrocq process died" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_petanque_error_alive_pet_returns_plain_error(self):
-        """PetanqueError + alive pet -> plain error without pet_restarted."""
+    async def test_rocq_error_alive_pyrocq_returns_plain_error(self):
+        """RocqError + alive pyrocq -> plain error without pyrocq_restarted."""
         from unittest.mock import MagicMock
 
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            pytest.skip("pytanque not installed")
+            pytest.skip("pyrocq not installed")
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None  # alive
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None  # alive
 
-        lifespan_state = make_lifespan_state(pet_timeout=10.0)
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10.0)
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
-        def fn_that_raises(pet):
-            raise PetanqueError(1, "Tactic failed")
+        def fn_that_raises(pyrocq):
+            raise RocqError(1, "Tactic failed")
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("rocq_mcp.server._ensure_pet", lambda ls: mock_pet)
-            result = await _run_with_pet(fn_that_raises, lifespan_state, "Test")
+            mp.setattr("rocq_mcp.server._ensure_pyrocq", lambda ls: mock_pyrocq)
+            result = await _run_with_pyrocq(fn_that_raises, lifespan_state, "Test")
         assert result["success"] is False
-        assert "pet_restarted" not in result
+        assert "pyrocq_restarted" not in result
         assert "Tactic failed" in result["error"]
 
     @pytest.mark.asyncio
     async def test_broken_pipe_calls_on_timeout_callback(self):
-        """BrokenPipeError calls on_timeout callback and returns pet_restarted."""
+        """BrokenPipeError calls on_timeout callback and returns pyrocq_restarted."""
         from unittest.mock import MagicMock
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = 1  # dead
-        mock_pet.process.stdin = None
-        mock_pet.process.stdout = None
-        mock_pet.process.stderr = None
-        mock_pet._own_pgrp = False
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = 1  # dead
+        mock_pyrocq.process.stdin = None
+        mock_pyrocq.process.stdout = None
+        mock_pyrocq.process.stderr = None
+        mock_pyrocq._own_pgrp = False
 
-        lifespan_state = make_lifespan_state(pet_timeout=10.0)
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10.0)
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         callback_called = []
 
-        def fn_that_raises(pet):
+        def fn_that_raises(pyrocq):
             raise BrokenPipeError("broken")
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("rocq_mcp.server._ensure_pet", lambda ls: mock_pet)
-            result = await _run_with_pet(
+            mp.setattr("rocq_mcp.server._ensure_pyrocq", lambda ls: mock_pyrocq)
+            result = await _run_with_pyrocq(
                 fn_that_raises,
                 lifespan_state,
                 "Test",
                 on_timeout=lambda: callback_called.append(True),
             )
         assert result["success"] is False
-        assert result.get("pet_restarted") is True
+        assert result.get("pyrocq_restarted") is True
         assert len(callback_called) == 1
 
     @pytest.mark.asyncio
     async def test_file_not_found_returns_helpful_error(self):
         """FileNotFoundError returns helpful error message."""
-        lifespan_state = make_lifespan_state(pet_timeout=10.0)
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10.0)
 
-        def fn(pet):
+        def fn(pyrocq):
             pass  # won't be called
 
         with pytest.MonkeyPatch.context() as mp:
 
             def raise_fnf(ls):
-                raise FileNotFoundError("pet")
+                raise FileNotFoundError("pyrocq")
 
-            mp.setattr("rocq_mcp.server._ensure_pet", raise_fnf)
-            result = await _run_with_pet(fn, lifespan_state, "Test")
+            mp.setattr("rocq_mcp.server._ensure_pyrocq", raise_fnf)
+            result = await _run_with_pyrocq(fn, lifespan_state, "Test")
         assert result["success"] is False
-        assert "pet binary not found" in result["error"]
+        assert "pyrocq-server not found" in result["error"]
 
 
 # =========================================================================
@@ -2585,10 +2614,10 @@ class TestMergePartialState:
         assert resp["error"] == "real error"
         assert resp["partial_results"] == []
 
-    def test_does_not_overwrite_pet_restarted(self):
-        resp = {"success": False, "error": "died", "pet_restarted": True}
-        _merge_partial_state(resp, {"pet_restarted": False, "data": 42})
-        assert resp["pet_restarted"] is True
+    def test_does_not_overwrite_pyrocq_restarted(self):
+        resp = {"success": False, "error": "died", "pyrocq_restarted": True}
+        _merge_partial_state(resp, {"pyrocq_restarted": False, "data": 42})
+        assert resp["pyrocq_restarted"] is True
         assert resp["data"] == 42
 
     def test_empty_partial_state(self):
@@ -2785,7 +2814,7 @@ class TestVoRebuildWarning:
     def _ctx(self):
         from tests.conftest import _MockContext
 
-        return _MockContext({"pet_client": None, "pet_timeout": 30.0})
+        return _MockContext({"pyrocq_client": None, "pyrocq_timeout": 30.0})
 
     @staticmethod
     def _stub_run_compile_file(monkeypatch, result=None):
@@ -2959,17 +2988,17 @@ class TestReadmeUsagePatterns:
 
 
 # ---------------------------------------------------------------------------
-# Pet-availability startup check (_check_pet_availability)
+# Pyrocq-availability startup check (_check_pyrocq_availability)
 # ---------------------------------------------------------------------------
 
 
-class TestCheckPetAvailability:
-    """Pure-function tests of the boot-time pet-detection helper.
+class TestCheckPyrocqAvailability:
+    """Pure-function tests of the boot-time pyrocq-detection helper.
 
     The helper is invoked once at server module load and emits a
-    ``RuntimeWarning`` when pet is partially or entirely missing.  Testing
+    ``RuntimeWarning`` when pyrocq is partially or entirely missing.  Testing
     the pure function is cheaper than reloading the module and lets us
-    cover the three message branches (both halves missing, only pytanque
+    cover the three message branches (both halves missing, only pyrocq
     missing, only binary missing) without globally changing import state.
     """
 
@@ -2978,54 +3007,54 @@ class TestCheckPetAvailability:
         import types
         import rocq_mcp.server as _server
 
-        # Pretend pytanque imports cleanly.
-        if "pytanque" not in sys.modules:
-            monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
-        monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pet")
-        assert _server._check_pet_availability() is None
+        # Pretend pyrocq imports cleanly.
+        if "pyrocq" not in sys.modules:
+            monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
+        monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pyrocq")
+        assert _server._check_pyrocq_availability() is None
 
-    def test_pytanque_missing_warns(self, monkeypatch):
+    def test_pyrocq_missing_warns(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        # Block pytanque from importing.
-        monkeypatch.setitem(sys.modules, "pytanque", None)
-        monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pet")
-        msg = _server._check_pet_availability()
+        # Block pyrocq from importing.
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
+        monkeypatch.setattr(_server.shutil, "which", lambda name: "/usr/bin/pyrocq")
+        msg = _server._check_pyrocq_availability()
         assert msg is not None
-        # Diagnostic clause names the pytanque half specifically.
-        assert "the pytanque Python binding is not importable" in msg
+        # Diagnostic clause names the pyrocq half specifically.
+        assert "the pyrocq Python binding is not importable" in msg
         # And does NOT claim the binary is missing.
-        assert "the `pet` binary is not on PATH" not in msg
+        assert "`pyrocq-server` is not on PATH" not in msg
 
     def test_binary_missing_warns(self, monkeypatch):
         import sys
         import types
         import rocq_mcp.server as _server
 
-        if "pytanque" not in sys.modules:
-            monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
+        if "pyrocq" not in sys.modules:
+            monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
-        msg = _server._check_pet_availability()
+        msg = _server._check_pyrocq_availability()
         assert msg is not None
         # Diagnostic clause names the binary half specifically.
-        assert "the `pet` binary is not on PATH" in msg
+        assert "`pyrocq-server` is not on PATH" in msg
         # And does NOT claim the Python binding is unimportable (it imports
         # fine in this branch — the install prose may still mention the
-        # binding by name when describing the whole petanque install).
-        assert "the pytanque Python binding is not importable" not in msg
+        # binding by name when describing the whole pyrocq install).
+        assert "the pyrocq Python binding is not importable" not in msg
 
     def test_both_missing_combined(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
-        msg = _server._check_pet_availability()
+        msg = _server._check_pyrocq_availability()
         assert msg is not None
         # Both halves named.
-        assert "pytanque Python binding" in msg
-        assert "`pet` binary" in msg
+        assert "pyrocq Python binding" in msg
+        assert "`pyrocq-server`" in msg
         # Conjunction phrasing: lowercase " and " between the two halves.
         assert " and " in msg
 
@@ -3033,28 +3062,28 @@ class TestCheckPetAvailability:
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
-        msg = _server._check_pet_availability()
-        # Agent-actionable: petanque (pet binary + pytanque Python binding)
-        # ships with coq-lsp and both halves install together — but the
-        # exact install lane is environment-specific (opam, Nix, system
-        # packages, source build), so the message must NOT prescribe one
-        # lane or advertise a phantom `pip install rocq-mcp[interactive]`
-        # recipe (pip / uv cannot install petanque on their own).
-        assert "coq-lsp" in msg
+        msg = _server._check_pyrocq_availability()
+        # Agent-actionable: pyrocq has two halves (the `pyrocq-server`
+        # binary, built against the active Rocq, and the Python client) and
+        # the server's install lane is environment-specific (opam, source
+        # build, ...), so the message must NOT prescribe one lane or
+        # advertise a phantom `pip install rocq-mcp[interactive]` recipe
+        # (pip / uv cannot build `pyrocq-server`).
+        assert "pyrocq" in msg
         assert "[interactive]" not in msg
         assert "pip install rocq-mcp" not in msg
         # Point users at the upstream install docs.
-        assert "github.com/ejgallego/coq-lsp" in msg
+        assert "github.com/llm4rocq/pyrocq" in msg
 
     def test_message_names_affected_tools(self, monkeypatch):
         import sys
         import rocq_mcp.server as _server
 
-        monkeypatch.setitem(sys.modules, "pytanque", None)
+        monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
-        msg = _server._check_pet_availability()
+        msg = _server._check_pyrocq_availability()
         # Should enumerate at least the headline interactive tools so an
         # operator scanning logs can correlate with the missing surface.
         for tool in (
@@ -3064,7 +3093,6 @@ class TestCheckPetAvailability:
             "rocq_query",
             "rocq_assumptions",
             "rocq_toc",
-            "rocq_notations",
         ):
             assert tool in msg
 

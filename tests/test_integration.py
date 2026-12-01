@@ -1,8 +1,8 @@
 """End-to-end integration tests.
 
 TestCompileVerifyWorkflow: compile then verify (require rocq c)
-TestSharedDefsVerifyWorkflow: Phase 2 shared-defs verify (require rocq c + pet)
-TestQueryStepWorkflow: query then start+check (require pet)
+TestSharedDefsVerifyWorkflow: Phase 2 shared-defs verify (require rocq c + pyrocq)
+TestQueryStepWorkflow: query then start+check (require pyrocq)
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import COMPILER_AVAILABLE, PET_AVAILABLE, _MockContext
+from tests.conftest import COMPILER_AVAILABLE, PYROCQ_AVAILABLE, _MockContext
 
 
 def _call_rocq_compile(**kwargs):
@@ -321,24 +321,28 @@ class TestCompileVerifyWorkflow:
 
 
 # =========================================================================
-# Shared-defs (Phase 2) verify workflow (require rocq c + pet)
+# Shared-defs (Phase 2) verify workflow (require rocq c + pyrocq)
 # =========================================================================
 
 
 @pytest.mark.skipif(
-    not (COMPILER_AVAILABLE and PET_AVAILABLE),
-    reason="rocq c and pet required for compile error state capture",
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required for compile error state capture",
 )
 class TestCompileErrorStateWorkflow:
     """End-to-end: compile errors should include the current proof state."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
-        state = {"pet_client": None, "pet_timeout": 30.0, "current_workspace": None}
+        state = {
+            "pyrocq_client": None,
+            "pyrocq_timeout": 30.0,
+            "current_workspace": None,
+        }
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     async def test_compile_includes_error_state(self, lifespan_state, workspace):
         """rocq_compile attaches a recoverable state with status ``ok``."""
@@ -410,12 +414,50 @@ class TestCompileErrorStateWorkflow:
         # rocq_check should advance to a fresh state after the recovery.
         assert check_result["state_id"] != state_id
 
+    async def test_non_ascii_line_uses_code_point_columns(
+        self, lifespan_state, workspace
+    ):
+        """rocq c byte columns are converted to code points.
+
+        On a line holding multi-byte characters the byte column of the
+        error lies past the failing sentence (here: past the end of the
+        line); fed unconverted to pyrocq it captured the state after
+        ``Qed.`` (``outside_proof``).  ``error_positions`` must carry the
+        code-point column, and the captured state must be the open goal.
+        """
+        from rocq_mcp.server import rocq_compile
+
+        error_line = '  idtac "ℕ ℤ ℕ ℤ ℕ ℤ". exact 0.'
+        source = "Theorem bad : True.\nProof.\n" + error_line + "\nQed.\n"
+        ctx = _MockContext(lifespan_state)
+
+        result = await rocq_compile(source=source, workspace=str(workspace), ctx=ctx)
+
+        assert result["success"] is False
+        primary = next(
+            p for p in result["error_positions"] if p["message"].startswith("Error:")
+        )
+        assert primary["line"] == 2
+        # The error is on the term ``0`` of ``exact 0.``.
+        zero_col = error_line.rindex("0")
+        assert primary["character"] == zero_col
+        assert primary["end_character"] == zero_col + 1
+        assert result["state_capture_status"] == "ok"
+        assert "|-True" in result["goals"]
+        assert result["theorem"] == f"@pos(2,{primary['character']})"
+        # The caret in the rendered error sits under that ``0``.
+        caret_line = next(
+            l for l in result["error"].splitlines() if l.strip().startswith("^")
+        )
+        src_line = next(l for l in result["error"].splitlines() if "idtac" in l)
+        assert src_line[caret_line.index("^") :] == "0."
+
     async def test_outside_proof_status_for_bad_definition(
         self, lifespan_state, workspace
     ):
         """A bad ``Definition`` outside any proof yields a non-actionable status.
 
-        Pet/Rocq may either return cleanly with no open goals
+        Pyrocq/Rocq may either return cleanly with no open goals
         (``outside_proof``) or raise (``crashed``); both are non-``"ok"``.
         Either way, no ``state_id`` should leak and the original
         ``Use rocq_start(...)`` guidance must be preserved.
@@ -516,19 +558,19 @@ class TestCompileErrorStateWorkflow:
 
 
 @pytest.mark.skipif(
-    not (COMPILER_AVAILABLE and PET_AVAILABLE),
-    reason="rocq c and pet required for Phase 2 verification",
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required for Phase 2 verification",
 )
 class TestSharedDefsVerifyWorkflow:
-    """End-to-end: Phase 2 shared-defs verification via pytanque toc."""
+    """End-to-end: Phase 2 shared-defs verification via pyrocq toc."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
-        state = {"pet_client": None, "pet_timeout": 30.0}
+        state = {"pyrocq_client": None, "pyrocq_timeout": 30.0}
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     async def test_phase2_verify_with_inductive(self, lifespan_state, workspace):
         """Inductive type in problem triggers Phase 2 and succeeds."""
@@ -675,11 +717,249 @@ class TestSharedDefsVerifyWorkflow:
 
 
 # =========================================================================
-# Query -> Start+Check workflow (require pet)
+# Query -> Start+Check workflow (require pyrocq)
 # =========================================================================
 
 
-@pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+@pytest.mark.skipif(
+    not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
+    reason="rocq c and pyrocq required",
+)
+class TestVoRebuild:
+    """A compile that rebuilds a dependency .vo: pyrocq-server notices it
+    and rechecks the unchanged file that loaded it (no restart), while a
+    state created before the rebuild stays usable with a stale_warning."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_start_after_dependency_rebuild_sees_new_library(
+        self, lifespan_state, tmp_path
+    ):
+        from rocq_mcp.server import rocq_check, rocq_compile_file, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "_CoqProject").write_text("-Q . T\n")
+        (tmp_path / "Dep.v").write_text("Definition v := 1.\n")
+        (tmp_path / "Main.v").write_text(
+            "From T Require Import Dep.\n"
+            "Theorem t : v = 1.\nProof. reflexivity. Qed.\n"
+        )
+
+        async def compile_dep():
+            res = await rocq_compile_file(
+                file="Dep.v", workspace=ws, keep_vo=True, ctx=ctx
+            )
+            assert res["success"] is True, res
+
+        async def check_reflexivity():
+            start = await rocq_start(file="Main.v", theorem="t", workspace=ws, ctx=ctx)
+            assert start["success"] is True, start
+            res = await rocq_check(
+                body="reflexivity.", from_state=start["state_id"], ctx=ctx
+            )
+            return start, res
+
+        await compile_dep()
+        start1, res = await check_reflexivity()
+        assert res["success"] is True and res["proof_finished"] is True
+        spawns = lifespan_state["total_spawns"]
+
+        # Rebuild Dep.vo with a different value; Main.v is unchanged.
+        (tmp_path / "Dep.v").write_text("Definition v := 2.\n")
+        await compile_dep()
+
+        start2, res = await check_reflexivity()
+        assert not start2.get("pyrocq_restarted")
+        assert lifespan_state["total_spawns"] == spawns
+        # The new library is loaded: v = 1 no longer holds.
+        assert res["success"] is False
+        assert res["reason"] == "tactic_failed"
+        # The state from before the rebuild still works (old library) and
+        # is flagged as stale.
+        old = await rocq_check(
+            body="reflexivity.", from_state=start1["state_id"], ctx=ctx
+        )
+        assert old["success"] is True
+        assert "stale_warning" in old
+
+    async def test_preamble_after_dependency_rebuild_sees_new_library(
+        self, lifespan_state, tmp_path
+    ):
+        """The import cache (preamble mode) asks pyrocq-server again on a
+        hit, so a rebuilt dependency is seen; a preamble session opened
+        before the rebuild is flagged stale, the new one is not."""
+        from rocq_mcp.server import rocq_compile_file, rocq_query, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "_CoqProject").write_text("-Q . T\n")
+        (tmp_path / "Dep.v").write_text("Definition v := 1.\n")
+        preamble = "From T Require Import Dep."
+
+        async def compile_dep():
+            res = await rocq_compile_file(
+                file="Dep.v", workspace=ws, keep_vo=True, ctx=ctx
+            )
+            assert res["success"] is True, res
+
+        async def query():
+            res = await rocq_query(
+                command="Compute v.", preamble=preamble, workspace=ws, ctx=ctx
+            )
+            assert res["success"] is True, res
+            return res["output"]
+
+        await compile_dep()
+        assert "= 1" in await query()
+        start1 = await rocq_start(preamble=preamble, workspace=ws, ctx=ctx)
+        assert start1["success"] is True, start1
+
+        (tmp_path / "Dep.v").write_text("Definition v := 2.\n")
+        await compile_dep()
+
+        assert "= 2" in await query()
+        start2 = await rocq_start(preamble=preamble, workspace=ws, ctx=ctx)
+        assert start2["success"] is True, start2
+        new = await rocq_query(
+            command="Compute v.", from_state=start2["state_id"], ctx=ctx
+        )
+        assert "= 2" in new["output"] and "stale_warning" not in new
+        old = await rocq_query(
+            command="Compute v.", from_state=start1["state_id"], ctx=ctx
+        )
+        assert "= 1" in old["output"] and "stale_warning" in old
+
+
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
+class TestFileDiagnostics:
+    """Errors earlier in a file (a failed Require or Definition) are
+    reported as ``file_diagnostics`` by rocq_start and rocq_toc, even when
+    the requested theorem itself starts fine."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_earlier_errors_are_reported(self, lifespan_state, tmp_path):
+        from rocq_mcp.server import rocq_start, rocq_toc
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Broken.v").write_text(
+            "From NoSuchLib Require Import Missing.\n"
+            "Definition bad : nat := true.\n"
+            "Theorem t : True.\nProof. exact I. Qed.\n"
+        )
+        (tmp_path / "Clean.v").write_text("Theorem c : True.\nProof. exact I. Qed.\n")
+
+        start = await rocq_start(file="Broken.v", theorem="t", workspace=ws, ctx=ctx)
+        assert start["success"] is True, start
+        diags = start["file_diagnostics"]
+        assert [d["line"] for d in diags] == [0, 1]
+        assert "NoSuchLib" in diags[0]["message"]
+
+        toc = await rocq_toc(file="Broken.v", workspace=ws, ctx=ctx)
+        assert toc["success"] is True, toc
+        assert [d["line"] for d in toc["file_diagnostics"]] == [0, 1]
+        assert "bad" in toc["output"]  # the failed Definition is still listed
+
+        clean = await rocq_start(file="Clean.v", theorem="c", workspace=ws, ctx=ctx)
+        assert clean["success"] is True
+        assert "file_diagnostics" not in clean
+
+
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
+class TestDocumentBudget:
+    """A slow sentence in a file is stopped by pyrocq-server itself (the
+    per-call timeout is passed down as its budget): the call fails with
+    reason="timeout", but the server is not killed and states survive."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_slow_document_times_out_without_restart(
+        self, lifespan_state, tmp_path
+    ):
+        from rocq_mcp.server import rocq_check, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Ok.v").write_text("Theorem ok : True.\nProof. exact I. Qed.\n")
+        (tmp_path / "Slow.v").write_text(
+            "Goal True. Proof. let rec f n := f (S n) in f 0. Abort.\n"  # loops
+            "Theorem t : True.\nProof. exact I. Qed.\n"
+        )
+
+        ok = await rocq_start(file="Ok.v", theorem="ok", workspace=ws, ctx=ctx)
+        assert ok["success"] is True, ok
+        spawns = lifespan_state["total_spawns"]
+        pid = lifespan_state["pyrocq_client"].process.pid
+
+        slow = await rocq_start(
+            file="Slow.v", theorem="t", workspace=ws, timeout=4, ctx=ctx
+        )
+        assert slow["success"] is False
+        assert slow["reason"] == "timeout"
+        assert "Timeout" in slow["error"]
+        assert not slow.get("pyrocq_restarted")
+        # Same server process, and the earlier state still works.
+        assert lifespan_state["total_spawns"] == spawns
+        assert lifespan_state["pyrocq_client"].process.pid == pid
+        res = await rocq_check(body="exact I.", from_state=ok["state_id"], ctx=ctx)
+        assert res["success"] is True and res["proof_finished"] is True
+
+    async def test_slow_query_times_out_without_restart(self, lifespan_state, tmp_path):
+        """rocq_query passes its budget to pyrocq-server: a slow command is
+        stopped by the server itself (reason="timeout"), not killed."""
+        from rocq_mcp.server import rocq_check, rocq_query, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Ok.v").write_text("Theorem ok : True.\nProof. exact I. Qed.\n")
+        ok = await rocq_start(file="Ok.v", theorem="ok", workspace=ws, ctx=ctx)
+        assert ok["success"] is True, ok
+        spawns = lifespan_state["total_spawns"]
+        pid = lifespan_state["pyrocq_client"].process.pid
+
+        slow = await rocq_query(
+            # 2^60 negb steps, in constant memory.
+            command=(
+                "Eval cbv in (fix f (n : nat) (b : bool) {struct n} : bool := "
+                "match n with 0 => negb b | S m => f m (f m b) end) 60 true."
+            ),
+            workspace=ws,
+            timeout=3,
+            ctx=ctx,
+        )
+        assert slow["success"] is False, slow
+        assert slow["reason"] == "timeout"
+        assert not slow.get("pyrocq_restarted")
+        assert lifespan_state["total_spawns"] == spawns
+        assert lifespan_state["pyrocq_client"].process.pid == pid
+        res = await rocq_check(body="exact I.", from_state=ok["state_id"], ctx=ctx)
+        assert res["success"] is True and res["proof_finished"] is True
+
+
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestQueryStepWorkflow:
     """End-to-end: query to search, then start+check to prove a theorem."""
 
@@ -693,13 +973,13 @@ class TestQueryStepWorkflow:
 
     @staticmethod
     def _make_state(timeout: float = 30.0) -> dict:
-        return {"pet_client": None, "pet_timeout": timeout}
+        return {"pyrocq_client": None, "pyrocq_timeout": timeout}
 
     @pytest.mark.asyncio
     async def test_query_then_step(self, workspace):
         """Use query to find a lemma, then start+check to prove a theorem."""
         from rocq_mcp.interactive import run_query, run_start, run_check
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = self._make_state()
         try:
@@ -750,23 +1030,23 @@ class TestQueryStepWorkflow:
             assert r3["success"] is True
             assert r3["proof_finished"] is True
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
-    async def test_pet_respawns_after_kill(self, workspace):
-        """Kill pet via timeout, verify next query call respawns it."""
+    async def test_pyrocq_respawns_after_kill(self, workspace):
+        """Kill pyrocq via timeout, verify next query call respawns it."""
         from rocq_mcp.interactive import run_start, run_check, run_query
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         vfile = workspace / "respawn_test.v"
         # Define the looping tactic but use a non-diverging proof body.
-        # coq-lsp processes the full file during pet.start(), so the file
+        # pyrocq-server processes the full file during pyrocq.start(), so the file
         # itself must not diverge. The loop is tested via run_check.
         vfile.write_text(
             "Ltac loop := idtac; loop.\n" "Theorem t : True. Proof. exact I. Qed.\n"
         )
 
-        # Use a normal timeout for start (pet compilation takes time),
+        # Use a normal timeout for start (pyrocq compilation takes time),
         # then pass a short timeout to run_check for the looping tactic.
         state = self._make_state(timeout=30.0)
         try:
@@ -779,7 +1059,7 @@ class TestQueryStepWorkflow:
             assert r0["success"] is True
             start_id = r0["state_id"]
 
-            # Trigger timeout via looping tactic -- kills pet
+            # Trigger timeout via looping tactic -- kills pyrocq
             r1 = await run_check(
                 body="loop.",
                 timeout=1.0,
@@ -791,13 +1071,13 @@ class TestQueryStepWorkflow:
             assert (
                 "timed out" in err_lower
                 or "timeout" in err_lower
-                or r1.get("pet_restarted") is True
+                or r1.get("pyrocq_restarted") is True
             )
 
             # Increase timeout for recovery
-            state["pet_timeout"] = 30.0
+            state["pyrocq_timeout"] = 30.0
 
-            # Query should respawn pet and work
+            # Query should respawn pyrocq and work
             qr = await run_query(
                 command="Check Nat.add.",
                 preamble="",
@@ -807,7 +1087,7 @@ class TestQueryStepWorkflow:
             assert qr["success"] is True
             assert "nat" in qr["output"].lower()
         finally:
-            _invalidate_pet(state)
+            _invalidate_pyrocq(state)
 
 
 # =========================================================================

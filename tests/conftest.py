@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from unittest.mock import MagicMock
 
@@ -17,7 +18,9 @@ import rocq_mcp.server
 
 # Follows the compiler the server actually runs (``rocq c`` or ``rocq c``).
 COMPILER_AVAILABLE: bool = shutil.which(rocq_mcp.server._compiler_argv()[0]) is not None
-PET_AVAILABLE: bool = shutil.which("pet") is not None
+PYROCQ_AVAILABLE: bool = (
+    shutil.which(os.environ.get("PYROCQ_SERVER") or "pyrocq-server") is not None
+)
 
 
 # ---------------------------------------------------------------------------
@@ -245,25 +248,25 @@ def multiline_import_proof():
 
 
 # ---------------------------------------------------------------------------
-# Shared mock helpers (used across pet-touching test suites)
+# Shared mock helpers (used across pyrocq-touching test suites)
 # ---------------------------------------------------------------------------
 
 
-def make_lifespan_state(pet_timeout: float = 30.0, *, full: bool = False) -> dict:
+def make_lifespan_state(pyrocq_timeout: float = 30.0, *, full: bool = False) -> dict:
     """Build a lifespan_state dict for tests.
 
     With *full=False* (default), returns the minimal subset that the
-    core pet-touching helpers actually read — sufficient for unit tests
+    core pyrocq-touching helpers actually read — sufficient for unit tests
     that drive ``run_*`` directly.
 
     With *full=True*, returns the complete schema produced by
-    ``app_lifespan`` in production: pet bookkeeping fields,
+    ``app_lifespan`` in production: pyrocq bookkeeping fields,
     ``recent_errors`` ring buffer, peak/generation counters.  Use this
     for tests that exercise ``rocq_diag`` or the memory watchdog.
     """
     state: dict = {
-        "pet_client": None,
-        "pet_timeout": pet_timeout,
+        "pyrocq_client": None,
+        "pyrocq_timeout": pyrocq_timeout,
         "current_workspace": None,
     }
     if full:
@@ -274,19 +277,19 @@ def make_lifespan_state(pet_timeout: float = 30.0, *, full: bool = False) -> dic
         state.update(
             {
                 "workspace": "/tmp",
-                "pet_started_at": None,
+                "pyrocq_started_at": None,
                 "total_spawns": 0,
-                "peak_pet_rss_mb": 0.0,
-                "pet_generation": 0,
+                "peak_pyrocq_rss_mb": 0.0,
+                "pyrocq_generation": 0,
                 "recent_errors": collections.deque(maxlen=_server._RECENT_ERRORS_MAX),
             }
         )
     return state
 
 
-def mock_pet(pid: int = 12345, alive: bool = True) -> MagicMock:
-    """Minimal mock pet client whose ``.process`` has a pid and a poll() —
-    just enough surface for ``_pet_alive`` and ``_sample_pet_rss_mb`` to
+def mock_pyrocq(pid: int = 12345, alive: bool = True) -> MagicMock:
+    """Minimal mock pyrocq client whose ``.process`` has a pid and a poll() —
+    just enough surface for ``_pyrocq_alive`` and ``_sample_pyrocq_rss_mb`` to
     exercise their happy paths.  Test files used to define this verbatim
     (test_diag.py / test_memory_watchdog.py)."""
     m = MagicMock()
@@ -328,28 +331,28 @@ def patch_psutil_rss(monkeypatch, rss_mb: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _MockPetBase — shared mock-pet plumbing for MCP-path tests
+# _MockPyrocqBase — shared mock-pyrocq plumbing for MCP-path tests
 # ---------------------------------------------------------------------------
 
 
-class _MockPetBase:
-    """Base class for mock-pet MCP-path tests.
+class _MockPyrocqBase:
+    """Base class for mock-pyrocq MCP-path tests.
 
-    Mock at the ``pet`` boundary (the pytanque client) — the real
-    ``_run_with_pet`` executes around it, so lock / semaphore / timeout /
+    Mock at the ``pyrocq`` boundary (the pyrocq client) — the real
+    ``_run_with_pyrocq`` executes around it, so lock / semaphore / timeout /
     exception-handler paths are still exercised by tests that inherit from
-    this class.  Mocking ``_run_with_pet`` directly skips that entire
+    this class.  Mocking ``_run_with_pyrocq`` directly skips that entire
     orchestration layer.
 
     Provides:
       * ``_reset_state_and_semaphore`` (autouse) — clears the state table
-        and the global pet semaphore before/after each test.
-      * ``_mock_pytanque`` (autouse) — installs a minimal ``pytanque``
+        and the global pyrocq semaphore before/after each test.
+      * ``_mock_pyrocq`` (autouse) — installs a minimal ``pyrocq``
         module in ``sys.modules`` if the real package is not importable.
-      * ``_setup_state_and_pet(fake_run)`` — convenience helper that
-        seeds a root state, builds a MagicMock pet whose ``run``
+      * ``_setup_state_and_pyrocq(fake_run)`` — convenience helper that
+        seeds a root state, builds a MagicMock pyrocq whose ``run``
         delegates to *fake_run*, and returns
-        ``(state_id, mock_pet, lifespan_state)``.
+        ``(state_id, mock_pyrocq, lifespan_state)``.
     """
 
     pytestmark = []
@@ -360,30 +363,29 @@ class _MockPetBase:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
+    def _mock_pyrocq(self):
         import sys
         from types import SimpleNamespace
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
-    def _setup_state_and_pet(self, fake_run):
+    def _setup_state_and_pyrocq(self, fake_run):
         from types import SimpleNamespace
 
         import rocq_mcp.interactive as _interactive
@@ -402,15 +404,15 @@ class _MockPetBase:
             step=0,
         )
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet.run = fake_run
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq.run = fake_run
 
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
-        return sid, mock_pet, lifespan_state
+        return sid, mock_pyrocq, lifespan_state

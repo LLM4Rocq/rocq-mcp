@@ -267,3 +267,58 @@ class TestParseCompilerErrorPositions:
         positions = _parse_compiler_error_positions(self.STDERR, include_warnings=False)
         assert len(positions) == 1
         assert positions[0]["message"].startswith("Error:")
+
+
+class TestByteColumnsToCodePoints:
+    """rocq c reports byte columns; agent-facing positions are code points."""
+
+    SOURCE = 'Theorem t : True.\n  idtac "ℕ ℤ". exact 0.\n'
+    # ``0`` is at code point 21 but byte 25 (ℕ and ℤ are 3 bytes each).
+    STDERR = 'File "/tmp/tmp.v", line 2, characters 25-26:\nError: Bad.\n'
+
+    def test_byte_col_to_char(self):
+        from rocq_mcp.compile import _byte_col_to_char
+
+        line = '  idtac "ℕ ℤ". exact 0.'
+        assert _byte_col_to_char(line, 0) == 0
+        assert _byte_col_to_char(line, 9) == 9  # just before ℕ
+        assert _byte_col_to_char(line, 12) == 10  # just after ℕ
+        assert _byte_col_to_char(line, 10) == 9  # inside ℕ rounds down
+        assert _byte_col_to_char(line, 25) == 21
+        # Past the end of the line: the overflow is kept.
+        assert _byte_col_to_char(line, len(line.encode()) + 1) == len(line) + 1
+        assert _byte_col_to_char(None, 27) == 27
+
+    def test_positions_are_code_points(self):
+        positions = _parse_compiler_error_positions(self.STDERR, self.SOURCE)
+        assert positions[0]["line"] == 1
+        assert positions[0]["character"] == 21
+        assert positions[0]["end_character"] == 22
+
+    def test_only_newline_ends_a_line(self):
+        """Rocq counts lines on ``\n`` only: a form feed (or \x1c, \u2028, ...)
+        inside a line must not shift the lines used for the conversion."""
+        source = "(* \x0c *) Theorem t : True.\n" + self.SOURCE.split("\n", 1)[1]
+        positions = _parse_compiler_error_positions(self.STDERR, source)
+        assert positions[0]["character"] == 21
+        out = _format_error(self.STDERR, source)
+        assert "line 2, characters 21-22:" in out
+
+    def test_format_error_header_and_caret_use_code_points(self):
+        out = _format_error(self.STDERR, self.SOURCE)
+        assert "line 2, characters 21-22:" in out
+        lines = out.splitlines()
+        src = next(l for l in lines if "idtac" in l)
+        caret = next(l for l in lines if l.strip().startswith("^"))
+        assert src[caret.index("^") :] == "0."
+
+    def test_timing_offsets_are_code_points(self):
+        from rocq_mcp.compile import _parse_timing_lines
+
+        source = "Definition ℕx := 0.\nDefinition y := 1.\n"
+        # rocq c byte offsets: second sentence starts at byte 22 (char 20).
+        text = "Chars 0 - 21 [A] 0.1 secs\nChars 22 - 40 [B] 0.2 secs\n"
+        entries = _parse_timing_lines(text, source)
+        assert entries[0]["characters"] == [0, 19]
+        assert entries[1]["characters"] == [20, 38]
+        assert entries[1]["line"] == 2

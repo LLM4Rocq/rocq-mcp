@@ -1,7 +1,7 @@
 """Tests for the rocq_toc tool.
 
-Since rocq_toc requires pytanque (pet subprocess), these tests use mocks
-for the pytanque client. The formatting logic is tested as a pure function.
+Since rocq_toc requires pyrocq (pyrocq subprocess), these tests use mocks
+for the pyrocq client. The formatting logic is tested as a pure function.
 
 Tests are grouped into:
 - TestFormatTocElementsReal: tests that call _format_toc_elements from server.py
@@ -24,7 +24,7 @@ from tests.conftest import make_lifespan_state
 
 
 def _make_toc_element(name, detail, kind=0, start_line=0, children=None):
-    """Create a SimpleNamespace mimicking pytanque's TocElement."""
+    """Create a SimpleNamespace mimicking pyrocq's TocElement."""
     return SimpleNamespace(
         name=SimpleNamespace(v=name),
         detail=detail,
@@ -166,7 +166,7 @@ class TestTocPathTraversal:
 
     def test_absolute_path_rejected(self, tmp_path):
         """An absolute file path outside workspace is rejected."""
-        lifespan_state = make_lifespan_state(pet_timeout=10)
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10)
         result = asyncio.run(
             run_toc(
                 file="/etc/passwd",
@@ -179,7 +179,7 @@ class TestTocPathTraversal:
 
     def test_dotdot_traversal_rejected(self, tmp_path):
         """A ../ traversal outside workspace is rejected."""
-        lifespan_state = make_lifespan_state(pet_timeout=10)
+        lifespan_state = make_lifespan_state(pyrocq_timeout=10)
         result = asyncio.run(
             run_toc(
                 file="../../etc/passwd",
@@ -218,7 +218,7 @@ class TestRocqTocTimeout:
             file="proof.v",
             workspace=str(tmp_path),
             timeout=5000,
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
 
         assert result["clamped_timeout"] == _server.ROCQ_QUERY_TIMEOUT_CAP

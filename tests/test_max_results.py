@@ -1,6 +1,6 @@
 """Unit tests for the max_results parameter in run_query.
 
-These tests mock at the pet boundary — the real ``_run_with_pet`` executes
+These tests mock at the pyrocq boundary — the real ``_run_with_pyrocq`` executes
 around the mock, exercising its lock / semaphore / timeout / exception
 paths.  The tests are about feedback truncation and count logic only.
 """
@@ -11,13 +11,13 @@ import pytest
 
 import rocq_mcp.server as _server
 import rocq_mcp.interactive as _int
-from tests.conftest import _MockPetBase, make_lifespan_state
+from tests.conftest import _MockPyrocqBase, make_lifespan_state
 
 
 @pytest.fixture(autouse=True)
-def _patch_pet_boundary(monkeypatch):
-    """Patch ``_ensure_pet`` to return a mock pet — the real
-    ``_run_with_pet`` orchestrator runs around it."""
+def _patch_pyrocq_boundary(monkeypatch):
+    """Patch ``_ensure_pyrocq`` to return a mock pyrocq — the real
+    ``_run_with_pyrocq`` orchestrator runs around it."""
     from types import SimpleNamespace
 
     class MockState:
@@ -25,38 +25,38 @@ def _patch_pet_boundary(monkeypatch):
             self.feedback = feedback
             self.proof_finished = False
 
-    class MockPet:
+    class MockPyrocq:
         def __init__(self):
-            # ``_pet_alive`` consults pet.process.poll() inside the
-            # PetanqueError handler, so the mock must expose it.
+            # ``_pyrocq_alive`` consults pyrocq.process.poll() inside the
+            # RocqError handler, so the mock must expose it.
             self.process = SimpleNamespace(poll=lambda: None)
             self._feedback = [(0, f"result_{i}") for i in range(20)]
 
         def run(self, state, cmd, timeout=None):
             return MockState(self._feedback)
 
-        def get_state_at_pos(self, path, line, col):
+        def get_state_at_pos(self, path, line, col, timeout=None):
             return MockState([])
 
         def set_workspace(self, debug=False, dir=""):
             pass
 
-    mock_pet = MockPet()
-    monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+    mock_pyrocq = MockPyrocq()
+    monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
     # Bypass import caching — just return a mock state directly
     monkeypatch.setattr(
         _int,
         "_get_or_create_import_state",
-        lambda pet, ws, cmds, ls: MockState([]),
+        lambda pyrocq, ws, cmds, ls: MockState([]),
     )
-    # Reset the global pet semaphore between tests so the orchestrator
+    # Reset the global pyrocq semaphore between tests so the orchestrator
     # rebuilds its own lock fresh inside each test's event loop.
-    _server._pet_semaphore = None
+    _server._pyrocq_semaphore = None
     yield
-    _server._pet_semaphore = None
+    _server._pyrocq_semaphore = None
 
 
-class TestMaxResultsEdgeCases(_MockPetBase):
+class TestMaxResultsEdgeCases(_MockPyrocqBase):
     """Unit tests for max_results truncation logic."""
 
     @pytest.mark.asyncio

@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 
 from rocq_mcp.interactive import run_query
-from tests.conftest import PET_AVAILABLE, _MockPetBase
+from tests.conftest import PYROCQ_AVAILABLE, _MockPyrocqBase
 
-_pet_only = pytest.mark.skipif(not PET_AVAILABLE, reason="pet not available")
+_pyrocq_only = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
 
 from tests.conftest import make_lifespan_state as _make_lifespan_state  # noqa: E402
@@ -21,11 +21,11 @@ from tests.conftest import make_lifespan_state as _make_lifespan_state  # noqa: 
 
 @pytest.fixture
 def lifespan_state():
-    from rocq_mcp.server import _invalidate_pet
+    from rocq_mcp.server import _invalidate_pyrocq
 
     state = _make_lifespan_state()
     yield state
-    _invalidate_pet(state)
+    _invalidate_pyrocq(state)
 
 
 # ---------------------------------------------------------------------------
@@ -33,7 +33,7 @@ def lifespan_state():
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQuerySuccess:
     """Queries that should return valid output."""
 
@@ -77,7 +77,7 @@ class TestQuerySuccess:
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQueryEdgeCases:
     """Edge cases for query input handling."""
 
@@ -109,7 +109,7 @@ class TestQueryEdgeCases:
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQueryErrors:
     """Queries that should fail gracefully."""
 
@@ -117,7 +117,7 @@ class TestQueryErrors:
     async def test_timeout(self, workspace):
         """A query that exceeds the timeout should return a timeout error."""
         # Use an extremely short timeout to trigger it
-        state = _make_lifespan_state(pet_timeout=0.001)
+        state = _make_lifespan_state(pyrocq_timeout=0.001)
         result = await run_query(
             command="Search _.",
             preamble="",
@@ -141,11 +141,11 @@ class TestQueryErrors:
 
 
 # ---------------------------------------------------------------------------
-# max_results (integration tests, require pet)
+# max_results (integration tests, require pyrocq)
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQueryMaxResults:
     """Test the max_results parameter for result limiting."""
 
@@ -190,15 +190,15 @@ class TestQueryMaxResults:
 
 
 # ---------------------------------------------------------------------------
-# File-mode tests (unit tests, no pet required)
+# File-mode tests (unit tests, no pyrocq required)
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFileMode(_MockPetBase):
+class TestQueryFileMode(_MockPyrocqBase):
     """Tests for the file-based query mode (mutually exclusive with preamble).
 
-    Inherits from _MockPetBase so the real _run_with_pet executes around a
-    mocked pet boundary — lock/semaphore/timeout/exception paths are
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
+    mocked pyrocq boundary — lock/semaphore/timeout/exception paths are
     exercised, not bypassed.
     """
 
@@ -229,10 +229,10 @@ class TestQueryFileMode(_MockPetBase):
 
             return SimpleNamespace(feedback=[(3, "x : nat")], proof_finished=False)
 
-        _, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        # File mode reads the file from disk and asks pet for an end-of-file state.
-        mock_pet.get_state_at_pos.return_value = mock_pet.run(None, None)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        _, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        # File mode reads the file from disk and asks pyrocq for an end-of-file state.
+        mock_pyrocq.get_state_at_pos.return_value = mock_pyrocq.run(None, None)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         result = await run_query(
             command="Check x.",
@@ -256,9 +256,9 @@ class TestQueryFileMode(_MockPetBase):
 
             return SimpleNamespace(feedback=[(3, "x : nat")], proof_finished=False)
 
-        _, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        mock_pet.get_state_at_pos.return_value = mock_pet.run(None, None)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        _, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        mock_pyrocq.get_state_at_pos.return_value = mock_pyrocq.run(None, None)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         result = await run_query(
             command="Check x.",
@@ -277,8 +277,8 @@ class TestQueryFileMode(_MockPetBase):
         def fake_run(state, cmd, timeout=None):
             return None  # never reached — _get_file_end_state raises first
 
-        _, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        _, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         result = await run_query(
             command="Check nat.",
@@ -298,8 +298,8 @@ class TestQueryFileMode(_MockPetBase):
         def fake_run(state, cmd, timeout=None):
             return None
 
-        _, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        _, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         result = await run_query(
             command="Check nat.",
@@ -319,8 +319,8 @@ class TestQueryFileMode(_MockPetBase):
         def fake_run(state, cmd, timeout=None):
             return None
 
-        _, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        _, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         result = await run_query(
             command="Check nat.",
@@ -410,17 +410,19 @@ class TestGetFileEndState:
         vfile = tmp_path / "test.v"
         vfile.write_text("Definition x := 1.")  # no trailing newline
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         mock_state = MagicMock()
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
 
         lifespan_state = _make_lifespan_state()
-        result = _get_file_end_state(mock_pet, "test.v", str(tmp_path), lifespan_state)
+        result = _get_file_end_state(
+            mock_pyrocq, "test.v", str(tmp_path), lifespan_state
+        )
 
         assert result is mock_state
         # end_line should be 1 (count("\n") + 1 = 0 + 1), not 0
-        mock_pet.get_state_at_pos.assert_called_once()
-        call_args = mock_pet.get_state_at_pos.call_args
+        mock_pyrocq.get_state_at_pos.assert_called_once()
+        call_args = mock_pyrocq.get_state_at_pos.call_args
         assert call_args[0][1] == 1  # line argument
 
     def test_with_trailing_newline_line_count(self, tmp_path):
@@ -431,16 +433,18 @@ class TestGetFileEndState:
         vfile = tmp_path / "test.v"
         vfile.write_text("Definition x := 1.\n")
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         mock_state = MagicMock()
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
 
         lifespan_state = _make_lifespan_state()
-        result = _get_file_end_state(mock_pet, "test.v", str(tmp_path), lifespan_state)
+        result = _get_file_end_state(
+            mock_pyrocq, "test.v", str(tmp_path), lifespan_state
+        )
 
         assert result is mock_state
         # end_line should be 2 (count("\n") + 1 = 1 + 1)
-        call_args = mock_pet.get_state_at_pos.call_args
+        call_args = mock_pyrocq.get_state_at_pos.call_args
         assert call_args[0][1] == 2
 
     def test_empty_file_line_count(self, tmp_path):
@@ -451,40 +455,42 @@ class TestGetFileEndState:
         vfile = tmp_path / "test.v"
         vfile.write_text("")
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         mock_state = MagicMock()
-        mock_pet.get_state_at_pos.return_value = mock_state
+        mock_pyrocq.get_state_at_pos.return_value = mock_state
 
         lifespan_state = _make_lifespan_state()
-        result = _get_file_end_state(mock_pet, "test.v", str(tmp_path), lifespan_state)
+        result = _get_file_end_state(
+            mock_pyrocq, "test.v", str(tmp_path), lifespan_state
+        )
 
         assert result is mock_state
-        call_args = mock_pet.get_state_at_pos.call_args
+        call_args = mock_pyrocq.get_state_at_pos.call_args
         assert call_args[0][1] == 1  # 0 + 1
 
     def test_skips_workspace_reset_when_unchanged(self, tmp_path):
         """File mode delegates workspace management to
         ``_set_workspace_if_needed``: when the workspace path matches
-        the cached value, no ``pet.set_workspace`` call should fire.
-        The previous eager-reset behaviour thrashed pet across sibling
+        the cached value, no ``pyrocq.set_workspace`` call should fire.
+        The previous eager-reset behaviour thrashed pyrocq across sibling
         calls on the same project for no Rocq-semantic benefit
-        (coq-lsp re-reads the .v file on every get_state_at_pos)."""
+        (pyrocq-server re-reads the .v file on every get_state_at_pos)."""
         from rocq_mcp.interactive import _get_file_end_state
         from unittest.mock import MagicMock
 
         vfile = tmp_path / "test.v"
         vfile.write_text("Definition x := 1.\n")
 
-        mock_pet = MagicMock()
-        mock_pet.get_state_at_pos.return_value = MagicMock()
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.get_state_at_pos.return_value = MagicMock()
 
         ws = str(Path(tmp_path).resolve())
         lifespan_state = _make_lifespan_state()
         lifespan_state["current_workspace"] = ws
 
-        _get_file_end_state(mock_pet, "test.v", str(tmp_path), lifespan_state)
+        _get_file_end_state(mock_pyrocq, "test.v", str(tmp_path), lifespan_state)
 
-        mock_pet.set_workspace.assert_not_called()
+        mock_pyrocq.set_workspace.assert_not_called()
 
     def test_permission_error_gives_clean_message(self, tmp_path):
         """PermissionError should not leak the resolved absolute path."""
@@ -494,30 +500,32 @@ class TestGetFileEndState:
         vfile = tmp_path / "secret.v"
         vfile.write_text("Definition x := 1.\n")
 
-        mock_pet = MagicMock()
+        mock_pyrocq = MagicMock()
         lifespan_state = _make_lifespan_state()
 
         with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
             with pytest.raises(FileNotFoundError, match="not accessible"):
-                _get_file_end_state(mock_pet, "secret.v", str(tmp_path), lifespan_state)
+                _get_file_end_state(
+                    mock_pyrocq, "secret.v", str(tmp_path), lifespan_state
+                )
 
 
 # ---------------------------------------------------------------------------
-# File-mode integration tests (require pet)
+# File-mode integration tests (require pyrocq)
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQueryFileModeIntegration:
-    """Integration tests for file-based query mode (require pet)."""
+    """Integration tests for file-based query mode (require pyrocq)."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = _make_lifespan_state()
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
     async def test_query_with_file(self, workspace, lifespan_state):
@@ -538,7 +546,7 @@ class TestQueryFileModeIntegration:
 
 
 # ---------------------------------------------------------------------------
-# MCP wrapper tests (no pet required)
+# MCP wrapper tests (no pyrocq required)
 # ---------------------------------------------------------------------------
 
 
@@ -582,7 +590,7 @@ class TestRocqQueryWrapper:
         monkeypatch.setattr(_server, "run_query", mock_run_query)
         monkeypatch.setattr(_server, "_validate_workspace", lambda ws: None)
 
-        mock_ctx = _MockContext({"pet_client": None})
+        mock_ctx = _MockContext({"pyrocq_client": None})
 
         await rocq_query(
             command="Check nat.",
@@ -611,7 +619,7 @@ from tests.conftest import _MockContext
 
 
 class TestQueryTimeoutRunQuery:
-    """run_query forwards timeout to _run_with_pet."""
+    """run_query forwards timeout to _run_with_pyrocq."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -624,11 +632,11 @@ class TestQueryTimeoutRunQuery:
     ):
         captured: dict = {}
 
-        async def mock_run_with_pet(fn, lifespan_state, desc, *, timeout=None, **kw):
+        async def mock_run_with_pyrocq(fn, lifespan_state, desc, *, timeout=None, **kw):
             captured["timeout"] = timeout
             return {"success": True, "output": "mock"}
 
-        monkeypatch.setattr(_server, "_run_with_pet", mock_run_with_pet)
+        monkeypatch.setattr(_server, "_run_with_pyrocq", mock_run_with_pyrocq)
 
         kwargs = {"timeout": timeout_arg} if timeout_arg is not None else {}
         result = await run_query(
@@ -663,7 +671,7 @@ class TestRocqQueryTimeout:
         result = await rocq_query(
             command="Check nat.",
             workspace=str(tmp_path),
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["timeout"] is None
@@ -676,7 +684,7 @@ class TestRocqQueryTimeout:
             command="Time Eval vm_compute in 1.",
             workspace=str(tmp_path),
             timeout=60,
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["timeout"] == 60
@@ -690,7 +698,7 @@ class TestRocqQueryTimeout:
             command="Check nat.",
             workspace=str(tmp_path),
             timeout=bad,
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["timeout"] is None
@@ -704,7 +712,7 @@ class TestRocqQueryTimeout:
             command="Check nat.",
             workspace=str(tmp_path),
             timeout=9999,
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["timeout"] == 100
@@ -718,7 +726,7 @@ class TestRocqQueryTimeout:
             command="Check nat.",
             workspace=str(tmp_path),
             timeout=100,
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["timeout"] == 100
@@ -733,11 +741,11 @@ class TestRocqQueryTimeout:
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFromStateUnit(_MockPetBase):
-    """Unit tests for run_query's from_state mode (no pet required).
+class TestQueryFromStateUnit(_MockPyrocqBase):
+    """Unit tests for run_query's from_state mode (no pyrocq required).
 
-    Inherits from _MockPetBase so the real _run_with_pet executes around a
-    mocked pet boundary — the orchestrator's exception / lock paths run.
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
+    mocked pyrocq boundary — the orchestrator's exception / lock paths run.
     """
 
     @pytest.mark.asyncio
@@ -749,10 +757,10 @@ class TestQueryFromStateUnit(_MockPetBase):
         # Insert a fake state into the table
         from rocq_mcp.interactive import _state_add
 
-        fake_pet_state = MagicMock()
-        fake_pet_state.proof_finished = False
+        fake_pyrocq_state = MagicMock()
+        fake_pyrocq_state.proof_finished = False
         sid = _state_add(
-            state=fake_pet_state,
+            state=fake_pyrocq_state,
             file="",
             theorem="t",
             workspace="/tmp",
@@ -780,18 +788,18 @@ class TestQueryFromStateUnit(_MockPetBase):
             _interactive, "_get_or_create_import_state", fail_import_state
         )
 
-        # Mock pet at the boundary: pet.run returns a fake state with empty feedback.
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        # Mock pyrocq at the boundary: pyrocq.run returns a fake state with empty feedback.
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
         new_state = MagicMock()
         new_state.feedback = []
         new_state.proof_finished = False
-        mock_pet.run.return_value = new_state
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        mock_pyrocq.run.return_value = new_state
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         result = await run_query(
             command="Search nat.",
@@ -815,18 +823,18 @@ class TestQueryFromStateUnit(_MockPetBase):
         def fake_lookup(state_id):
             return None, (
                 f"State {state_id} expired: it aged out of the LRU table or "
-                f"pet was restarted.  Call rocq_start to begin a fresh session."
+                f"pyrocq was restarted.  Call rocq_start to begin a fresh session."
             )
 
         monkeypatch.setattr(_interactive, "_state_get_or_error", fake_lookup)
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         result = await run_query(
             command="Search nat.",
@@ -850,13 +858,13 @@ class TestQueryFromStateUnit(_MockPetBase):
 
         monkeypatch.setattr(_interactive, "_state_get_or_error", fake_lookup)
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         result = await run_query(
             command="Search nat.",
@@ -876,10 +884,10 @@ class TestQueryFromStateUnit(_MockPetBase):
         from rocq_mcp.interactive import _state_add, _state_table
         from unittest.mock import MagicMock
 
-        fake_pet_state = MagicMock()
-        fake_pet_state.proof_finished = False
+        fake_pyrocq_state = MagicMock()
+        fake_pyrocq_state.proof_finished = False
         sid = _state_add(
-            state=fake_pet_state,
+            state=fake_pyrocq_state,
             file="",
             theorem="t",
             workspace="/tmp",
@@ -891,17 +899,17 @@ class TestQueryFromStateUnit(_MockPetBase):
         # Snapshot the table contents.
         table_keys_before = set(_state_table.keys())
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
         new_state = MagicMock()
         new_state.feedback = []
         new_state.proof_finished = False
-        mock_pet.run.return_value = new_state
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        mock_pyrocq.run.return_value = new_state
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         result = await run_query(
             command="Search nat.",
@@ -913,8 +921,8 @@ class TestQueryFromStateUnit(_MockPetBase):
         assert result["success"] is True
         # State table should be unchanged: same set of state IDs.
         assert set(_state_table.keys()) == table_keys_before
-        # Parent state still maps to the same pet state object.
-        assert _state_table[sid].state is fake_pet_state
+        # Parent state still maps to the same pyrocq state object.
+        assert _state_table[sid].state is fake_pyrocq_state
 
 
 # ---------------------------------------------------------------------------
@@ -922,16 +930,16 @@ class TestQueryFromStateUnit(_MockPetBase):
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFromStateValidation(_MockPetBase):
+class TestQueryFromStateValidation(_MockPyrocqBase):
     """Validation tests for from_state — exercised against the core run_query.
 
-    Inherits from _MockPetBase so the real _run_with_pet executes around a
-    mocked pet boundary.
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
+    mocked pyrocq boundary.
     """
 
     @pytest.mark.asyncio
     async def test_from_state_and_file_mutually_exclusive(self):
-        """Passing both file and from_state should fail before pet is touched."""
+        """Passing both file and from_state should fail before pyrocq is touched."""
         result = await run_query(
             command="Check nat.",
             preamble="",
@@ -963,10 +971,10 @@ class TestQueryFromStateValidation(_MockPetBase):
         from rocq_mcp.interactive import _state_add
         from unittest.mock import MagicMock
 
-        fake_pet_state = MagicMock()
-        fake_pet_state.proof_finished = False
+        fake_pyrocq_state = MagicMock()
+        fake_pyrocq_state.proof_finished = False
         sid = _state_add(
-            state=fake_pet_state,
+            state=fake_pyrocq_state,
             file="",
             theorem="t",
             workspace="/tmp",
@@ -975,17 +983,17 @@ class TestQueryFromStateValidation(_MockPetBase):
             step=0,
         )
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
         new_state = MagicMock()
         new_state.feedback = []
         new_state.proof_finished = False
-        mock_pet.run.return_value = new_state
-        monkeypatch.setattr(_server, "_ensure_pet", lambda ls: mock_pet)
+        mock_pyrocq.run.return_value = new_state
+        monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
 
         lifespan_state = _make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
 
         result = await run_query(
             command="Search nat.",
@@ -1016,7 +1024,7 @@ class TestRocqQueryFromStateWrapper:
             command="Search nat.",
             from_state=7,
             workspace=str(tmp_path),
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert result["success"] is True
         assert captured["from_state"] == 7
@@ -1036,27 +1044,27 @@ class TestRocqQueryFromStateWrapper:
         await rocq_query(
             command="Check nat.",
             workspace=str(tmp_path),
-            ctx=_MockContext({"pet_client": None}),
+            ctx=_MockContext({"pyrocq_client": None}),
         )
         assert captured["from_state"] is None
 
 
 # ---------------------------------------------------------------------------
-# from_state mode integration tests (require pet)
+# from_state mode integration tests (require pyrocq)
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestQueryFromStateIntegration:
-    """Integration tests for from_state mode — require pet."""
+    """Integration tests for from_state mode — require pyrocq."""
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = _make_lifespan_state()
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
     async def test_from_state_search_sees_live_context(self, workspace, lifespan_state):
@@ -1094,7 +1102,7 @@ class TestQueryFromStateIntegration:
 
     @pytest.mark.asyncio
     async def test_from_state_does_not_mutate_parent(self, workspace, lifespan_state):
-        """Querying via from_state must not mutate the parent state's pet state."""
+        """Querying via from_state must not mutate the parent state's pyrocq state."""
         from rocq_mcp.interactive import run_start, _state_table
 
         start = await run_start(
@@ -1106,7 +1114,7 @@ class TestQueryFromStateIntegration:
         )
         assert start["success"] is True
         sid = start["state_id"]
-        parent_pet_state_before = _state_table[sid].state
+        parent_pyrocq_state_before = _state_table[sid].state
 
         result = await run_query(
             command="Check Nat.add.",
@@ -1116,8 +1124,8 @@ class TestQueryFromStateIntegration:
             from_state=sid,
         )
         assert result["success"] is True
-        # Parent's pet state object identity preserved; entry untouched.
-        assert _state_table[sid].state is parent_pet_state_before
+        # Parent's pyrocq state object identity preserved; entry untouched.
+        assert _state_table[sid].state is parent_pyrocq_state_before
 
     @pytest.mark.asyncio
     async def test_from_state_surfaces_stale_warning_when_file_changed(
@@ -1163,13 +1171,13 @@ class TestQueryFromStateIntegration:
 # ---------------------------------------------------------------------------
 
 
-@_pet_only
+@_pyrocq_only
 class TestLspSeverityWire:
-    """Pin pet's feedback severity convention at the wire boundary.
+    """Pin pyrocq's feedback severity convention at the wire boundary.
 
-    pet emits feedback as ``List[Tuple[int, str]]``.  Our filter
+    pyrocq emits feedback as ``List[Tuple[int, str]]``.  Our filter
     (``_extract_feedback`` / ``run_query``) treats integer ``2`` as
-    LSP DiagnosticSeverity.Warning.  If pet ever switched to Coq's
+    LSP DiagnosticSeverity.Warning.  If pyrocq ever switched to Coq's
     ``Feedback.level`` enum (where 2 means Notice, 3 means Info), the
     filter would silently drop the wrong messages.
 
@@ -1190,29 +1198,29 @@ class TestLspSeverityWire:
 
     @pytest.fixture
     def lifespan_state(self):
-        from rocq_mcp.server import _invalidate_pet
+        from rocq_mcp.server import _invalidate_pyrocq
 
         state = _make_lifespan_state()
         yield state
-        _invalidate_pet(state)
+        _invalidate_pyrocq(state)
 
     @pytest.mark.asyncio
     async def test_warning_level_is_lsp_severity_2(self, workspace, lifespan_state):
-        """Direct pet probe: state.feedback for a deprecation must be (2, msg)."""
-        from rocq_mcp.server import _ensure_pet, _set_workspace_if_needed
+        """Direct pyrocq probe: state.feedback for a deprecation must be (2, msg)."""
+        from rocq_mcp.server import _ensure_pyrocq, _set_workspace_if_needed
         from rocq_mcp.interactive import _get_or_create_import_state
 
-        pet = _ensure_pet(lifespan_state)
-        _set_workspace_if_needed(pet, str(workspace), lifespan_state)
+        pyrocq = _ensure_pyrocq(lifespan_state)
+        _set_workspace_if_needed(pyrocq, str(workspace), lifespan_state)
         # Empty initial state — no preamble cached.
-        state = _get_or_create_import_state(pet, str(workspace), [], lifespan_state)
+        state = _get_or_create_import_state(pyrocq, str(workspace), [], lifespan_state)
         # Run a deprecated import directly — feedback on the resulting state
         # must contain the warning at LSP severity 2.
-        state = pet.run(state, "From Coq Require Import Arith.")
+        state = pyrocq.run(state, "From Coq Require Import Arith.")
         levels = [lvl for lvl, _ in (state.feedback or [])]
         assert 2 in levels, (
             f"Expected LSP severity 2 (Warning) in feedback levels {levels!r}; "
-            "if pet ever switched to Coq Feedback.level enum (Notice=2 / "
+            "if pyrocq ever switched to Coq Feedback.level enum (Notice=2 / "
             "Info=3), this test pins the convention."
         )
         warning_msgs = [msg for lvl, msg in (state.feedback or []) if lvl == 2]

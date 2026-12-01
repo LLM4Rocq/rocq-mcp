@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import _MockPetBase, make_lifespan_state
+from tests.conftest import _MockPyrocqBase, make_lifespan_state
 
 # ---------------------------------------------------------------------------
 # Unit tests for _truncate_result
@@ -58,10 +58,10 @@ class TestTruncateResult:
 class TestFeedbackCollection:
     """Test per-step feedback collection in run_check.
 
-    Mock-based — does not require pet.
+    Mock-based — does not require pyrocq.
     """
 
-    # Override module-level skip — this class uses mocks, not real pet
+    # Override module-level skip — this class uses mocks, not real pyrocq
     pytestmark = []
 
     @pytest.fixture(autouse=True)
@@ -70,33 +70,32 @@ class TestFeedbackCollection:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
-    def _setup_state_and_pet(self, fake_run):
-        """Helper: create initial state, mock pet, and lifespan_state."""
+    def _setup_state_and_pyrocq(self, fake_run):
+        """Helper: create initial state, mock pyrocq, and lifespan_state."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
@@ -116,19 +115,19 @@ class TestFeedbackCollection:
             step=0,
         )
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet.run = fake_run
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq.run = fake_run
 
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        return sid, mock_pet, lifespan_state
+        return sid, mock_pyrocq, lifespan_state
 
     @pytest.mark.asyncio
     async def test_feedback_collected_on_success(self):
@@ -150,9 +149,9 @@ class TestFeedbackCollection:
                 feedback=[(3, f"output from {cmd}")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="Print nat. Check True.",
                 timeout=30.0,
@@ -181,9 +180,9 @@ class TestFeedbackCollection:
         def fake_run(state, cmd, timeout=None):
             return SimpleNamespace(st=200, proof_finished=False, feedback=[])
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="intros.",
                 timeout=30.0,
@@ -205,7 +204,7 @@ class TestFeedbackCollection:
         import rocq_mcp.server
         import rocq_mcp.interactive as _interactive
 
-        PetanqueError = sys.modules["pytanque"].PetanqueError
+        RocqError = sys.modules["pyrocq"].RocqError
 
         call_count = 0
 
@@ -214,9 +213,9 @@ class TestFeedbackCollection:
             call_count += 1
             if call_count == 2:
                 try:
-                    err = PetanqueError(0, "tactic failed")
+                    err = RocqError(0, "tactic failed")
                 except TypeError:
-                    err = PetanqueError()
+                    err = RocqError()
                 err.message = "tactic failed"
                 raise err
             return SimpleNamespace(
@@ -225,9 +224,9 @@ class TestFeedbackCollection:
                 feedback=[(1, "step1 output")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="intros. bad_tactic.",
                 timeout=30.0,
@@ -260,9 +259,9 @@ class TestFeedbackCollection:
                 feedback=[(1, big_output)],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="Print nat. Check True.",
                 timeout=30.0,
@@ -304,9 +303,9 @@ class TestFeedbackCollection:
                 feedback=[(1, f"output{call_count}")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="cmd1. cmd2. cmd3.",
                 timeout=30.0,
@@ -339,9 +338,9 @@ class TestFeedbackCollection:
                 feedback=[(1, "first line"), (3, "second line"), (1, "third")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="Print nat.",
                 timeout=30.0,
@@ -370,9 +369,9 @@ class TestFeedbackCollection:
                 feedback=[(3, ""), (1, "real output"), (3, "")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="cmd.",
                 timeout=30.0,
@@ -401,9 +400,9 @@ class TestFeedbackCollection:
                 feedback=[(3, ""), (1, ""), (3, "")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="cmd.",
                 timeout=30.0,
@@ -435,10 +434,10 @@ class TestFeedbackCollection:
                 feedback=[(1, "X" * 50_000)],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
         body = " ".join(f"cmd{i}." for i in range(10))
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body=body,
                 timeout=30.0,
@@ -470,8 +469,8 @@ class TestFeedbackCollection:
 class TestExtractFeedbackIncludeWarnings:
     """Test _extract_feedback honours include_warnings.
 
-    Levels follow the LSP Diagnostic Severity convention used by coq-lsp:
-    1 = Error, 2 = Warning, 3 = Information, 4 = Hint.
+    Levels are pyrocq feedback levels:
+    1 = Error, 2 = Warning, 3 = Notice, 4 = Info, 5 = Debug.
     """
 
     pytestmark = []
@@ -537,31 +536,30 @@ class TestStepMultiFeedback:
         from rocq_mcp.interactive import _state_invalidate_all
 
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
         yield
         _state_invalidate_all()
-        srv._pet_semaphore = None
+        srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
+    def _mock_pyrocq(self):
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        if "pytanque" in sys.modules:
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
-    def _setup_state_and_pet(self, fake_run):
+    def _setup_state_and_pyrocq(self, fake_run):
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
@@ -581,19 +579,19 @@ class TestStepMultiFeedback:
             step=0,
         )
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet.run = fake_run
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq.run = fake_run
 
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        return sid, mock_pet, lifespan_state
+        return sid, mock_pyrocq, lifespan_state
 
     @pytest.mark.asyncio
     async def test_step_multi_feedback_collected(self):
@@ -608,9 +606,9 @@ class TestStepMultiFeedback:
             fb = [(3, f"output of {cmd}")] if "Print" in cmd else []
             return SimpleNamespace(st=100, proof_finished=False, feedback=fb)
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["auto.", "Print nat."],
                 lifespan_state=lifespan_state,
@@ -639,9 +637,9 @@ class TestStepMultiFeedback:
                 st=200, proof_finished=False, feedback=[(1, "Y" * 100_000)]
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["auto."],
                 lifespan_state=lifespan_state,
@@ -665,9 +663,9 @@ class TestStepMultiFeedback:
         def fake_run(state, cmd, timeout=None):
             return SimpleNamespace(st=300, proof_finished=False, feedback=[])
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["auto."],
                 lifespan_state=lifespan_state,
@@ -678,11 +676,11 @@ class TestStepMultiFeedback:
 
 
 # ---------------------------------------------------------------------------
-# MCP-path tests for include_warnings threading (mock pet)
+# MCP-path tests for include_warnings threading (mock pyrocq)
 # ---------------------------------------------------------------------------
 
 
-class TestCheckIncludeWarnings(_MockPetBase):
+class TestCheckIncludeWarnings(_MockPyrocqBase):
     """run_check threads include_warnings into per-step feedback."""
 
     @pytest.mark.asyncio
@@ -704,9 +702,9 @@ class TestCheckIncludeWarnings(_MockPetBase):
                 ],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="Print nat.",
                 timeout=30.0,
@@ -741,9 +739,9 @@ class TestCheckIncludeWarnings(_MockPetBase):
                 ],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="Print nat.",
                 timeout=30.0,
@@ -761,7 +759,7 @@ class TestCheckIncludeWarnings(_MockPetBase):
         assert "error" in text
 
 
-class TestStepMultiIncludeWarnings(_MockPetBase):
+class TestStepMultiIncludeWarnings(_MockPyrocqBase):
     """run_step_multi threads include_warnings into per-tactic feedback."""
 
     @pytest.mark.asyncio
@@ -779,9 +777,9 @@ class TestStepMultiIncludeWarnings(_MockPetBase):
                 feedback=[(2, "deprecated foo"), (3, "info"), (1, "error")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["Print nat."],
                 lifespan_state=lifespan_state,
@@ -808,9 +806,9 @@ class TestStepMultiIncludeWarnings(_MockPetBase):
                 feedback=[(2, "deprecated foo"), (3, "info"), (1, "error")],
             )
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["Print nat."],
                 lifespan_state=lifespan_state,
@@ -824,34 +822,34 @@ class TestStepMultiIncludeWarnings(_MockPetBase):
         assert "error" in fb
 
 
-class TestQueryIncludeWarnings(_MockPetBase):
+class TestQueryIncludeWarnings(_MockPyrocqBase):
     """run_query honours include_warnings on the feedback list."""
 
-    def _setup_query_pet(self, feedback_after_run):
+    def _setup_query_pyrocq(self, feedback_after_run):
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
-        # Mock pet whose .run returns a state with the requested feedback,
+        # Mock pyrocq whose .run returns a state with the requested feedback,
         # regardless of cmd.
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
 
         def fake_run(state, cmd, timeout=None):
             return SimpleNamespace(
                 st=99, proof_finished=False, feedback=feedback_after_run
             )
 
-        mock_pet.run = fake_run
-        # Fresh import state — pet.start_state may be invoked.
-        mock_pet.start_state = MagicMock(
+        mock_pyrocq.run = fake_run
+        # Fresh import state — pyrocq.start_state may be invoked.
+        mock_pyrocq.start_state = MagicMock(
             return_value=SimpleNamespace(st=1, proof_finished=False, feedback=[])
         )
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
-        return mock_pet, lifespan_state
+        return mock_pyrocq, lifespan_state
 
     @pytest.mark.asyncio
     async def test_default_keeps_warnings(self):
@@ -861,7 +859,7 @@ class TestQueryIncludeWarnings(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         feedback = [(2, "deprecated foo"), (3, "info"), (1, "error")]
-        mock_pet, lifespan_state = self._setup_query_pet(feedback)
+        mock_pyrocq, lifespan_state = self._setup_query_pyrocq(feedback)
 
         # Avoid the import-state cache: patch _get_or_create_import_state
         # to return a synthetic start state.
@@ -869,7 +867,7 @@ class TestQueryIncludeWarnings(_MockPetBase):
 
         synth_state = SimpleNamespace(st=1, proof_finished=False, feedback=[])
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             with patch.object(
                 _interactive,
                 "_get_or_create_import_state",
@@ -896,13 +894,13 @@ class TestQueryIncludeWarnings(_MockPetBase):
         import rocq_mcp.interactive as _interactive
 
         feedback = [(2, "deprecated foo"), (3, "info"), (1, "error")]
-        mock_pet, lifespan_state = self._setup_query_pet(feedback)
+        mock_pyrocq, lifespan_state = self._setup_query_pyrocq(feedback)
 
         from types import SimpleNamespace
 
         synth_state = SimpleNamespace(st=1, proof_finished=False, feedback=[])
 
-        with patch.object(rocq_mcp.server, "_ensure_pet", return_value=mock_pet):
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
             with patch.object(
                 _interactive,
                 "_get_or_create_import_state",

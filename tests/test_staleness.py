@@ -1,7 +1,7 @@
 """Tests for session staleness detection.
 
 Unit tests exercise _check_staleness directly.
-Integration tests mock pet to verify stale_warning propagates through
+Integration tests mock pyrocq to verify stale_warning propagates through
 run_check and run_step_multi results.
 """
 
@@ -223,7 +223,7 @@ class TestVoEpochStaleness:
 
 
 # ---------------------------------------------------------------------------
-# Integration: stale_warning in run_check results (mock-based, no pet)
+# Integration: stale_warning in run_check results (mock-based, no pyrocq)
 # ---------------------------------------------------------------------------
 
 
@@ -232,13 +232,13 @@ class TestStalenessInRunCheck:
 
     @pytest.fixture(autouse=True)
     def _setup_mock_state(self, tmp_path):
-        """Set up a state entry with a stale file, mock pet."""
+        """Set up a state entry with a stale file, mock pyrocq."""
         import rocq_mcp.interactive as _int
         import rocq_mcp.server as _srv
 
         # Reset state table
         _int._state_invalidate_all()
-        _srv._pet_semaphore = None
+        _srv._pyrocq_semaphore = None
 
         # Create a file and record its mtime
         f = tmp_path / "test.v"
@@ -266,23 +266,22 @@ class TestStalenessInRunCheck:
 
         yield
         _int._state_invalidate_all()
-        _srv._pet_semaphore = None
+        _srv._pyrocq_semaphore = None
 
     @pytest.fixture(autouse=True)
-    def _mock_pytanque(self):
-        """Ensure pytanque is importable even if not installed."""
-        if "pytanque" in sys.modules:
+    def _mock_pyrocq(self):
+        """Ensure pyrocq is importable even if not installed."""
+        if "pyrocq" in sys.modules:
             yield
             return
 
         mock_module = SimpleNamespace(
-            PetanqueError=type("PetanqueError", (Exception,), {"message": ""}),
-            Pytanque=MagicMock,
-            PytanqueMode=SimpleNamespace(STDIO="stdio"),
+            RocqError=type("RocqError", (Exception,), {"message": ""}),
+            Pyrocq=MagicMock,
         )
-        sys.modules["pytanque"] = mock_module
+        sys.modules["pyrocq"] = mock_module
         yield
-        sys.modules.pop("pytanque", None)
+        sys.modules.pop("pyrocq", None)
 
     @pytest.mark.asyncio
     async def test_stale_warning_in_success_response(self):
@@ -291,18 +290,18 @@ class TestStalenessInRunCheck:
         import rocq_mcp.interactive as _int
 
         new_state = SimpleNamespace(st=2, proof_finished=True, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet.run.return_value = new_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq.run.return_value = new_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch.object(_srv, "_ensure_pet", return_value=mock_pet):
+        with patch.object(_srv, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _int.run_check(
                 body="exact I.",
                 timeout=30.0,
@@ -319,26 +318,26 @@ class TestStalenessInRunCheck:
         """run_check error result should also include stale_warning."""
         import rocq_mcp.server as _srv
         import rocq_mcp.interactive as _int
-        from pytanque import PetanqueError
+        from pyrocq import RocqError
 
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
         try:
-            err = PetanqueError(0, "No such tactic.")
+            err = RocqError(0, "No such tactic.")
         except TypeError:
-            err = PetanqueError()
+            err = RocqError()
             err.message = "No such tactic."
-        mock_pet.run.side_effect = err
-        mock_pet.complete_goals.return_value = SimpleNamespace(
+        mock_pyrocq.run.side_effect = err
+        mock_pyrocq.complete_goals.return_value = SimpleNamespace(
             goals=[], stack=[], shelf=[], given_up=[]
         )
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = "/tmp"
 
-        with patch.object(_srv, "_ensure_pet", return_value=mock_pet):
+        with patch.object(_srv, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _int.run_check(
                 body="bad_tactic.",
                 timeout=30.0,
@@ -375,18 +374,18 @@ class TestStalenessInRunCheck:
         )
 
         new_state = SimpleNamespace(st=11, proof_finished=True, feedback=[])
-        mock_pet = MagicMock()
-        mock_pet.process = MagicMock()
-        mock_pet.process.poll.return_value = None
-        mock_pet.run.return_value = new_state
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process = MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq.run.return_value = new_state
         mock_goals = SimpleNamespace(goals=[], stack=[], shelf=[], given_up=[])
-        mock_pet.complete_goals.return_value = mock_goals
+        mock_pyrocq.complete_goals.return_value = mock_goals
 
         lifespan_state = make_lifespan_state()
-        lifespan_state["pet_client"] = mock_pet
+        lifespan_state["pyrocq_client"] = mock_pyrocq
         lifespan_state["current_workspace"] = str(tmp_path)
 
-        with patch.object(_srv, "_ensure_pet", return_value=mock_pet):
+        with patch.object(_srv, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _int.run_check(
                 body="exact I.",
                 timeout=30.0,

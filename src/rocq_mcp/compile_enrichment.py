@@ -1,9 +1,9 @@
 """Compile-error-state orchestration.
 
 Wraps the compiler-only ``run_compile`` / ``run_compile_file`` from
-:mod:`rocq_mcp.compile` with best-effort PET state capture at the
+:mod:`rocq_mcp.compile` with best-effort pyrocq proof-state capture at the
 error position.  Lives in its own module (not in ``compile.py``) so
-that ``compile.py`` stays free of any pytanque dependency for its
+that ``compile.py`` stays free of any pyrocq dependency for its
 core operation.
 """
 
@@ -25,7 +25,7 @@ from rocq_mcp.compile import (
 from rocq_mcp.proof_walk import ProofError, collect_file_errors
 
 # Cap on how long enrichment may spend per call.  Rocq c has already returned
-# the basic error by the time we reach this code, so a stuck pet must not
+# the basic error by the time we reach this code, so a stuck pyrocq must not
 # silently steal more than this from the agent.
 _ENRICHMENT_TIMEOUT_CAP: float = float(
     os.environ.get("ROCQ_ENRICHMENT_TIMEOUT_CAP", "5.0")
@@ -43,7 +43,7 @@ _WALKER_BUDGET_MULTIPLIER: int = 4
 # value type of the ``state_capture_status`` key returned by the
 # ``run_compile_*_with_state`` orchestrators.  A subset
 # (``"timeout"``, ``"crashed"``, ``"lock_contended"``, ``"unavailable"``)
-# is also produced inside ``_run_with_pet`` under the dict key
+# is also produced inside ``_run_with_pyrocq`` under the dict key
 # ``"reason"``; the remaining values (``"ok"``, ``"outside_proof"``,
 # ``"no_position"``) are derived in the orchestrator.
 #
@@ -69,8 +69,8 @@ _VALID_STATE_CAPTURE_STATUSES: frozenset[str] = frozenset(get_args(_StateCapture
 # Non-failure members of ``_StateCaptureStatus``: the orchestrator-derived
 # values produced after a *successful* enrichment lookup (or a structurally
 # absent position).  Their complement inside :data:`_VALID_STATE_CAPTURE_STATUSES`
-# is the set of pet-side failure modes that must stay aligned with
-# :data:`rocq_mcp.server._PET_SIDE_FAILURE_REASONS`.
+# is the set of pyrocq-side failure modes that must stay aligned with
+# :data:`rocq_mcp.server._PYROCQ_SIDE_FAILURE_REASONS`.
 _NON_FAILURE_STATUSES: frozenset[str] = frozenset(
     {
         "ok",
@@ -79,10 +79,10 @@ _NON_FAILURE_STATUSES: frozenset[str] = frozenset(
     }
 )
 
-assert _server._PET_SIDE_FAILURE_REASONS <= _VALID_STATE_CAPTURE_STATUSES
+assert _server._PYROCQ_SIDE_FAILURE_REASONS <= _VALID_STATE_CAPTURE_STATUSES
 assert (
     _VALID_STATE_CAPTURE_STATUSES - _NON_FAILURE_STATUSES
-    == _server._PET_SIDE_FAILURE_REASONS
+    == _server._PYROCQ_SIDE_FAILURE_REASONS
 )
 
 
@@ -105,7 +105,7 @@ async def _capture_compile_error_state(
     resolved_file: str | None = None,
     timeout: float | None = None,
 ) -> _CaptureResult:
-    """Best-effort PET lookup of the proof state at a compile error.
+    """Best-effort pyrocq lookup of the proof state at a compile error.
 
     Returns a :class:`_CaptureResult` ``{"status": <_StateCaptureStatus>,
     "state": <dict|None>}``.  ``state`` is the captured state dict on
@@ -140,10 +140,10 @@ async def _capture_compile_error_state(
                 f.flush()
                 temp_path = f.name
         except OSError:
-            # Workspace I/O failure (no pet involvement). We collapse this
+            # Workspace I/O failure (no pyrocq involvement). We collapse this
             # into "crashed" -- our catch-all for "enrichment couldn't run"
-            # -- since we don't currently distinguish pre-pet failures from
-            # real pet crashes.
+            # -- since we don't currently distinguish pre-pyrocq failures from
+            # real pyrocq crashes.
             return {"status": "crashed", "state": None}
         lookup_file = temp_path
 
@@ -161,7 +161,7 @@ async def _capture_compile_error_state(
                 timeout=timeout,
             )
         except Exception:
-            # PetanqueError (or any other exception) escaping capture_position_state
+            # RocqError (or any other exception) escaping capture_position_state
             # is treated as a crash so the caller can surface ``state_capture_status``.
             return {"status": "crashed", "state": None}
     finally:
@@ -212,8 +212,8 @@ def _merge_compile_error_state(
 
 def _enrichment_timeout(lifespan_state: dict[str, Any]) -> float:
     """Per-call enrichment timeout, capped by ``_ENRICHMENT_TIMEOUT_CAP``."""
-    pet_timeout = lifespan_state.get("pet_timeout", _server.ROCQ_PET_TIMEOUT)
-    return min(float(pet_timeout), _ENRICHMENT_TIMEOUT_CAP)
+    pyrocq_timeout = lifespan_state.get("pyrocq_timeout", _server.ROCQ_PYROCQ_TIMEOUT)
+    return min(float(pyrocq_timeout), _ENRICHMENT_TIMEOUT_CAP)
 
 
 async def _enrich_compile_failure(
@@ -235,7 +235,7 @@ async def _enrich_compile_failure(
 
     *parent_tool* is the public MCP tool name of the calling tool
     (``"rocq_compile"`` or ``"rocq_compile_file"``); it is forwarded to
-    ``_run_with_pet`` so any pet-level failure during enrichment is
+    ``_run_with_pyrocq`` so any pyrocq-level failure during enrichment is
     attributed to the right tool in ``recent_errors``.
 
     The caller is responsible for the mode-specific short-circuits
@@ -276,14 +276,14 @@ async def run_compile_with_state(
     include_warnings: bool = True,
     lifespan_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Async wrapper for run_compile that enriches failures with PET state."""
+    """Async wrapper for run_compile that enriches failures with the proof state."""
     result = run_compile(source, workspace, timeout, include_warnings)
     if lifespan_state is None:
         return result
     if result.get("success"):
         return result
     # Record the compiler-level failure with the response's own reason
-    # (validation, compile_error, or timeout) before optional pet
+    # (validation, compile_error, or timeout) before optional pyrocq
     # enrichment.  Falls back to "compile_error" when the helper
     # couldn't classify (defensive — should not happen post-fix).
     _server._record_error(
@@ -309,10 +309,10 @@ async def _multi_error_walk(
     """Run the proof-walk error collector against *resolved_file*.
 
     Returns the walker's ``list[ProofError]`` (possibly empty) when the
-    walker ran, or ``None`` when the walker bailed (e.g. ``pet.toc``
+    walker ran, or ``None`` when the walker bailed (e.g. ``pyrocq.toc``
     failed and the fallback yielded nothing) or when the call through
-    ``_run_with_pet`` produced a failure envelope.  Uses
-    ``auto_record=False`` because transient pet-level errors during the
+    ``_run_with_pyrocq`` produced a failure envelope.  Uses
+    ``auto_record=False`` because transient pyrocq-level errors during the
     walk are not the signal we want to surface — the walker's own
     ``ProofError`` entries are.
     """
@@ -325,16 +325,16 @@ async def _multi_error_walk(
     cap = _server._COMPILE_MULTI_ERROR_CAP
     per_call_timeout = _server._COMPILE_MULTI_ERROR_TIMEOUT
 
-    def _do_walk(pet: Any) -> list[Any] | None:
+    def _do_walk(pyrocq: Any) -> list[Any] | None:
         return collect_file_errors(
             file=resolved_file,
             source=source_text,
-            pet=pet,
+            pyrocq=pyrocq,
             per_call_timeout=per_call_timeout,
             max_errors=cap,
         )
 
-    # Walker budget: generous enough that pet.toc + ``cap`` chunked runs
+    # Walker budget: generous enough that pyrocq.toc + ``cap`` chunked runs
     # each at ``per_call_timeout`` can complete, plus headroom for the
     # lock/setup overhead.  Bounded by the outer ceiling
     # ``_ENRICHMENT_TIMEOUT_CAP * _WALKER_BUDGET_MULTIPLIER`` so a
@@ -347,7 +347,7 @@ async def _multi_error_walk(
         max(_ENRICHMENT_TIMEOUT_CAP * _WALKER_BUDGET_MULTIPLIER, per_call_timeout * 2),
     )
 
-    result = await _server._run_with_pet(
+    result = await _server._run_with_pyrocq(
         _do_walk,
         lifespan_state,
         "rocq_compile_file",
@@ -369,7 +369,7 @@ async def run_compile_file_with_state(
     mode: str = "full",
     timing: bool = False,
 ) -> dict[str, Any]:
-    """Async wrapper for run_compile_file that enriches failures with PET state.
+    """Async wrapper for run_compile_file that enriches failures with the proof state.
 
     *keep_vo* is forwarded to :func:`run_compile_file` to preserve the
     ``.vo``/``.vok``/``.vos`` outputs after a successful (or failed) rocq c run.

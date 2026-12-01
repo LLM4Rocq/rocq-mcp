@@ -5,8 +5,8 @@ bullet focus frames are open above the currently focused goal.  It rides on
 every ``rocq_check`` / ``rocq_step_multi`` / ``rocq_start`` success response so
 an agent stepping through nested bullets can see how deep it is.
 
-These are mock-based and run without ``pet``; real-pet behaviour (depth rises
-after ``{`` / a bullet, falls after ``}``) is exercised by the pet-gated
+These are mock-based and run without ``pyrocq``; real-pyrocq behaviour (depth rises
+after ``{`` / a bullet, falls after ``}``) is exercised by the pyrocq-gated
 integration test in ``test_check.py``.
 """
 
@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import _MockPetBase
+from tests.conftest import _MockPyrocqBase
 
 
 def _fake_goals(stack_depth: int, n_goals: int = 1) -> SimpleNamespace:
@@ -59,20 +59,20 @@ class TestGoalsWithDepth:
     def test_returns_depth_alongside_goals(self):
         from rocq_mcp.interactive import _try_get_goals_with_depth
 
-        mock_pet = MagicMock()
-        mock_pet.complete_goals.return_value = _fake_goals(2)
-        _text, depth = _try_get_goals_with_depth(mock_pet, object())
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.complete_goals.return_value = _fake_goals(2)
+        _text, depth = _try_get_goals_with_depth(mock_pyrocq, object())
         assert depth == 2
 
     def test_failure_returns_none_none(self):
         from rocq_mcp.interactive import _try_get_goals_with_depth
 
-        mock_pet = MagicMock()
-        mock_pet.complete_goals.side_effect = RuntimeError("boom")
-        assert _try_get_goals_with_depth(mock_pet, object()) == (None, None)
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.complete_goals.side_effect = RuntimeError("boom")
+        assert _try_get_goals_with_depth(mock_pyrocq, object()) == (None, None)
 
 
-class TestFocusDepthCheck(_MockPetBase):
+class TestFocusDepthCheck(_MockPyrocqBase):
     """``focus_depth`` on the ``run_check`` success envelope."""
 
     @pytest.mark.asyncio
@@ -85,10 +85,10 @@ class TestFocusDepthCheck(_MockPetBase):
         def fake_run(state, cmd, timeout=None):
             return new_state
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        mock_pet.complete_goals.return_value = _fake_goals(2)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        mock_pyrocq.complete_goals.return_value = _fake_goals(2)
 
-        with patch.object(srv, "_ensure_pet", return_value=mock_pet):
+        with patch.object(srv, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_check(
                 body="intros.",
                 lifespan_state=lifespan_state,
@@ -99,7 +99,7 @@ class TestFocusDepthCheck(_MockPetBase):
         assert result["focus_depth"] == 2
 
 
-class TestFocusDepthStepMulti(_MockPetBase):
+class TestFocusDepthStepMulti(_MockPyrocqBase):
     """``focus_depth`` on each ``run_step_multi`` per-tactic entry."""
 
     @pytest.mark.asyncio
@@ -112,10 +112,10 @@ class TestFocusDepthStepMulti(_MockPetBase):
         def fake_run(state, cmd, timeout=None):
             return new_state
 
-        sid, mock_pet, lifespan_state = self._setup_state_and_pet(fake_run)
-        mock_pet.complete_goals.return_value = _fake_goals(1)
+        sid, mock_pyrocq, lifespan_state = self._setup_state_and_pyrocq(fake_run)
+        mock_pyrocq.complete_goals.return_value = _fake_goals(1)
 
-        with patch.object(srv, "_ensure_pet", return_value=mock_pet):
+        with patch.object(srv, "_ensure_pyrocq", return_value=mock_pyrocq):
             result = await _interactive.run_step_multi(
                 tactics=["intros.", "auto."],
                 lifespan_state=lifespan_state,

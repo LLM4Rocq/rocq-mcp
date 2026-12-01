@@ -6,7 +6,7 @@ Two concerns are exercised here:
    switches, project-local ``_opam`` switches, and the non-opam fallback
    (which must NOT mislabel ``/usr/bin/rocq`` as switch ``"usr"``).
 2. The MCP wrappers: ``rocq_health`` (read-only snapshot) and
-   ``rocq_switch`` (env mutation + pet invalidation), with the real opam /
+   ``rocq_switch`` (env mutation + pyrocq invalidation), with the real opam /
    subprocess boundary mocked.
 """
 
@@ -33,16 +33,16 @@ from tests.conftest import (
     _MockContext,
     add_mock_state,
     make_lifespan_state,
-    mock_pet,
+    mock_pyrocq,
 )
 
 
 @pytest.fixture(autouse=True)
-def _reset_pet_state(monkeypatch):
-    """Reset pet lock between tests (rocq_switch invalidates pet)."""
+def _reset_pyrocq_state(monkeypatch):
+    """Reset pyrocq lock between tests (rocq_switch invalidates pyrocq)."""
     import threading
 
-    monkeypatch.setattr(_server, "_pet_lock", threading.Lock())
+    monkeypatch.setattr(_server, "_pyrocq_lock", threading.Lock())
     yield
 
 
@@ -196,11 +196,12 @@ def test_build_health_snapshot_schema(monkeypatch):
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "ver")
     monkeypatch.setenv("OPAM_SWITCH_PREFIX", "/h/.opam/myswitch")
     monkeypatch.setenv("OPAMSWITCH", "myswitch")
-    # Make the pytanque import deterministic so `warnings == []` does not
+    monkeypatch.delenv("PYROCQ_SERVER", raising=False)
+    # Make the pyrocq import deterministic so `warnings == []` does not
     # depend on whether the binding happens to be installed in the runner.
-    monkeypatch.setitem(sys.modules, "pytanque", types.ModuleType("pytanque"))
+    monkeypatch.setitem(sys.modules, "pyrocq", types.ModuleType("pyrocq"))
 
-    snap = build_health_snapshot({"pet_client": None})
+    snap = build_health_snapshot({"pyrocq_client": None})
 
     assert snap["success"] is True
     assert snap["ok"] is True
@@ -209,9 +210,9 @@ def test_build_health_snapshot_schema(monkeypatch):
     assert snap["switch_is_local"] is False
     assert snap["toolchain"]["compiler"]["path"] == "/sw/bin/rocq"
     assert snap["toolchain"]["compiler"]["version"] == "ver"
-    assert snap["toolchain"]["pet"]["path"] == "/sw/bin/pet"
-    assert snap["pet"] == {"running": False, "pid": None}
-    # rocq c + pet resolved and pytanque importable (it's a dependency).
+    assert snap["toolchain"]["pyrocq"]["path"] == "/sw/bin/pyrocq-server"
+    assert snap["pyrocq"] == {"running": False, "pid": None}
+    # rocq c + pyrocq resolved and pyrocq importable (it's a dependency).
     assert snap["warnings"] == []
 
 
@@ -219,16 +220,16 @@ def test_build_health_snapshot_compiler_missing_is_not_ok(monkeypatch):
     monkeypatch.setattr(_server, "ROCQ_COMPILER_BINARY", "rocq c")
     monkeypatch.setattr(health, "_resolve_binary", lambda n: None)
     monkeypatch.setattr(health, "_binary_version", lambda p, a: None)
-    snap = build_health_snapshot({"pet_client": None})
+    snap = build_health_snapshot({"pyrocq_client": None})
     assert snap["ok"] is False
     assert any("compiler" in w for w in snap["warnings"])
 
 
-def test_build_health_snapshot_reports_running_pet(monkeypatch):
+def test_build_health_snapshot_reports_running_pyrocq(monkeypatch):
     monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/x/{n}")
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
-    snap = build_health_snapshot({"pet_client": mock_pet(pid=4242)})
-    assert snap["pet"] == {"running": True, "pid": 4242}
+    snap = build_health_snapshot({"pyrocq_client": mock_pyrocq(pid=4242)})
+    assert snap["pyrocq"] == {"running": True, "pid": 4242}
 
 
 def test_build_health_snapshot_unknown_switch_warns(monkeypatch):
@@ -237,7 +238,7 @@ def test_build_health_snapshot_unknown_switch_warns(monkeypatch):
     monkeypatch.delenv("OPAM_SWITCH_PREFIX", raising=False)
     monkeypatch.delenv("OPAMSWITCH", raising=False)
     monkeypatch.delenv("OPAMROOT", raising=False)
-    snap = build_health_snapshot({"pet_client": None})
+    snap = build_health_snapshot({"pyrocq_client": None})
     assert snap["switch"] is None
     assert snap["switch_source"] == "unknown"
     assert any("opam switch" in w for w in snap["warnings"])
@@ -331,7 +332,7 @@ async def test_rocq_switch_installed_name_that_fails_omits_available(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_rocq_switch_success_applies_env_and_kills_pet(
+async def test_rocq_switch_success_applies_env_and_kills_pyrocq(
     monkeypatch, _restore_environ
 ):
     # Pre-switch state: a known prior switch, so previous_switch is verifiable.
@@ -349,9 +350,9 @@ async def test_rocq_switch_success_applies_env_and_kills_pet(
     monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/h/.opam/target/bin/{n}")
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
 
-    pet = mock_pet(pid=777)
+    pyrocq = mock_pyrocq(pid=777)
     state = make_lifespan_state(full=True)
-    state["pet_client"] = pet
+    state["pyrocq_client"] = pyrocq
     from rocq_mcp.interactive import _state_table
 
     add_mock_state(parent_id=None, tactic="intro.")
@@ -371,8 +372,8 @@ async def test_rocq_switch_success_applies_env_and_kills_pet(
     assert os.environ["OPAMSWITCH"] == "target"
     assert os.environ["OPAM_SWITCH_PREFIX"] == "/h/.opam/target"
     assert os.environ["OPAM_LAST_ENV"] == "/h/.opam/.last-env/target"
-    # pet was invalidated (killed + cleared) and state table flushed.
-    assert state["pet_client"] is None
+    # pyrocq was invalidated (killed + cleared) and state table flushed.
+    assert state["pyrocq_client"] is None
     assert len(_state_table) == 0
 
 
@@ -392,7 +393,7 @@ async def test_rocq_switch_success_local_switch(monkeypatch, _restore_environ):
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
 
     state = make_lifespan_state(full=True)
-    state["pet_client"] = mock_pet(pid=999)
+    state["pyrocq_client"] = mock_pyrocq(pid=999)
     ctx = _MockContext(state)
     r = await rocq_switch(name="/work/proj", ctx=ctx)
 
@@ -499,13 +500,13 @@ def test_binary_version_first_line_only(monkeypatch):
 
 
 def test_binary_version_falls_back_to_stderr(monkeypatch):
-    # Some rocq c/pet builds print version info to stderr.
+    # Some rocq c/pyrocq builds print version info to stderr.
     monkeypatch.setattr(
         health.subprocess,
         "run",
         _fake_run(returncode=0, stdout="", stderr="ver on stderr"),
     )
-    assert health._binary_version("/x/pet", ["--version"]) == "ver on stderr"
+    assert health._binary_version("/x/pyrocq", ["--version"]) == "ver on stderr"
 
 
 def test_binary_version_ignores_nonzero_exit(monkeypatch):
@@ -528,12 +529,44 @@ def test_binary_version_none_path_skips_subprocess():
     assert health._binary_version(None, ["--version"]) is None
 
 
-def test_build_health_snapshot_pytanque_missing_warns(monkeypatch):
+def test_build_health_snapshot_pyrocq_missing_warns(monkeypatch):
     monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/x/{n}")
     monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
     monkeypatch.setenv("OPAM_SWITCH_PREFIX", "/h/.opam/x")
     # sys.modules[name] = None makes `import name` raise ImportError.
-    monkeypatch.setitem(sys.modules, "pytanque", None)
-    snap = build_health_snapshot({"pet_client": None})
-    assert snap["toolchain"]["pet"]["pytanque_importable"] is False
-    assert any("pytanque" in w for w in snap["warnings"])
+    monkeypatch.setitem(sys.modules, "pyrocq", None)
+    snap = build_health_snapshot({"pyrocq_client": None})
+    assert snap["toolchain"]["pyrocq"]["pyrocq_importable"] is False
+    assert any("pyrocq" in w for w in snap["warnings"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", ["/opt/pyrocq/main.exe", None])
+async def test_rocq_switch_warns_when_pyrocq_server_is_pinned(
+    monkeypatch, _restore_environ, override
+):
+    # PYROCQ_SERVER is not part of the switch environment, so the binary it
+    # names survives the switch: the result must say so (and only then).
+    if override is None:
+        os.environ.pop("PYROCQ_SERVER", None)
+    else:
+        os.environ["PYROCQ_SERVER"] = override
+    new_env = {
+        "PATH": "/h/.opam/target/bin:/usr/bin",
+        "OPAMSWITCH": "target",
+        "OPAM_SWITCH_PREFIX": "/h/.opam/target",
+    }
+    monkeypatch.setattr(_server, "compute_switch_env", lambda n: (new_env, None))
+    monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/h/.opam/target/bin/{n}")
+    monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
+
+    ctx = _MockContext(make_lifespan_state(full=True))
+    r = await rocq_switch(name="target", ctx=ctx)
+
+    assert r["success"] is True
+    pinned = [w for w in r["warnings"] if "PYROCQ_SERVER" in w]
+    if override is None:
+        assert pinned == []
+    else:
+        assert len(pinned) == 1
+        assert override in pinned[0]

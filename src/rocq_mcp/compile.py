@@ -1,9 +1,9 @@
 """Rocq MCP Server — compiler-based tools (compile, verify).
 
 This module contains the implementation of all tools that use the rocq c
-binary directly (no pytanque dependency for core operation).  The
+binary directly (no pyrocq dependency for core operation).  The
 ``_extract_problem_structure`` helper used by Phase 2 verification is
-the one exception — it uses pytanque via ``_run_with_pet``.
+the one exception — it uses pyrocq via ``_run_with_pyrocq``.
 """
 
 from __future__ import annotations
@@ -349,25 +349,68 @@ def _attach_diagnostic_hint(result_dict: dict[str, Any], error_text: str) -> Non
         result_dict.pop("hint", None)
 
 
+def _byte_col_to_char(line_text: str | None, byte_col: int) -> int:
+    """Convert a UTF-8 byte column on *line_text* to a code-point column.
+
+    rocq c reports ``characters S-E`` as **byte** offsets into the line,
+    whereas pyrocq and every agent-facing position use Unicode code
+    points.  The two differ as soon as the line holds non-ASCII text
+    (``ℕ``, ``→``, ...).  A byte column falling inside a multi-byte
+    character rounds down to that character; a column past the end of
+    the line is extended by the overflow (rocq c's end offset may point
+    one past the newline).  When the line is unknown the column is
+    returned unchanged.
+    """
+    if line_text is None or byte_col <= 0:
+        return byte_col
+    encoded = line_text.encode("utf-8")
+    if byte_col >= len(encoded):
+        return len(line_text) + (byte_col - len(encoded))
+    return len(encoded[:byte_col].decode("utf-8", errors="ignore"))
+
+
+def _byte_offset_to_char(source: str, byte_offset: int) -> int:
+    """Convert a UTF-8 byte offset into *source* to a code-point offset."""
+    if byte_offset <= 0:
+        return byte_offset
+    encoded = source.encode("utf-8")
+    if byte_offset >= len(encoded):
+        return len(source) + (byte_offset - len(encoded))
+    return len(encoded[:byte_offset].decode("utf-8", errors="ignore"))
+
+
+def _source_line(source_lines: list[str], line_1based: int) -> str | None:
+    """Return the 1-based *line_1based* of *source_lines*, or None."""
+    idx = line_1based - 1
+    return source_lines[idx] if 0 <= idx < len(source_lines) else None
+
+
 def _parse_compiler_error_positions(
     stderr: str,
+    source: str | None = None,
     *,
     include_warnings: bool = True,
 ) -> list[dict[str, Any]]:
     """Parse rocq c stderr into structured error positions.
 
-    rocq c uses 1-based lines, 0-based characters.
-    Returns 0-based line numbers (for pytanque compatibility).
+    rocq c uses 1-based lines and 0-based **byte** columns.  Returns
+    0-based line numbers and code-point columns (the convention of
+    pyrocq and of ``rocq_start``); the byte -> code-point conversion
+    uses the line's text from *source*, and is skipped when *source* is
+    None.
 
     The regex matches both ``Error:`` and ``Warning:`` diagnostics; when
     ``include_warnings=False``, ``Warning:`` entries are filtered out so
     callers don't surface warning bodies via this structured channel.
     """
+    # Rocq ends lines on "\n" only (str.splitlines also splits on \x0c, ...).
+    source_lines = source.split("\n") if source is not None else []
     positions = []
     for m in _COMPILER_POS_RE.finditer(stderr):
         line_1based = int(m.group(1))
-        char_start = int(m.group(2))
-        char_end = int(m.group(3))
+        line_text = _source_line(source_lines, line_1based)
+        char_start = _byte_col_to_char(line_text, int(m.group(2)))
+        char_end = _byte_col_to_char(line_text, int(m.group(3)))
         message = m.group(4).strip()
         if not include_warnings and message.startswith("Warning:"):
             continue
@@ -449,7 +492,7 @@ def _format_error(
     if not error_str:
         return error_str
 
-    proof_lines = proof_str.splitlines()
+    proof_lines = proof_str.split("\n")  # Rocq ends lines on "\n" only
     diagnostics = list(_COMPILER_DIAG_RE.finditer(error_str))
 
     if not diagnostics:
@@ -464,12 +507,15 @@ def _format_error(
     parsed = []
     for m in diagnostics:
         kind_m = _KIND_RE.match(m.group(6).strip())
+        line_1 = int(m.group(3))
+        # rocq c columns are bytes; render code points (see _byte_col_to_char).
+        line_text = _source_line(proof_lines, line_1)
         parsed.append(
             {
                 "kind": kind_m.group(1) if kind_m else "Error",
-                "line": int(m.group(3)),
-                "char_start": int(m.group(4)),
-                "char_end": int(m.group(5)),
+                "line": line_1,
+                "char_start": _byte_col_to_char(line_text, int(m.group(4))),
+                "char_end": _byte_col_to_char(line_text, int(m.group(5))),
                 "body": m.group(6).strip(),
             }
         )
@@ -591,6 +637,9 @@ def _parse_timing_lines(text: str, source: str) -> list[dict[str, Any]]:
             duration = float(m.group(4))
         except (TypeError, ValueError):
             continue
+        # rocq c's Chars offsets are bytes into the file; report code points.
+        start = _byte_offset_to_char(source, start)
+        end = _byte_offset_to_char(source, end)
         entries.append(
             {
                 "line": _char_offset_to_line(source, start),
@@ -776,7 +825,7 @@ def _build_compile_result(
         return fallback_result
 
     positions = _parse_compiler_error_positions(
-        stderr_for_format, include_warnings=include_warnings
+        stderr_for_format, source, include_warnings=include_warnings
     )
     result_dict: dict[str, Any] = {
         "success": False,
@@ -1249,20 +1298,20 @@ def _deduplicate_toc_elements(all_elements: list[Any]) -> list[Any]:
 def _toc_result_to_problem_structure(
     toc_result: Any, problem_statement: str
 ) -> ProblemStructure | None:
-    """Pure transformation from pytanque toc output to a ``ProblemStructure``.
+    """Pure transformation from pyrocq toc output to a ``ProblemStructure``.
 
     Flattens / dedupes the toc tree, classifies each element, extracts
     source text per definition, and computes the preamble (everything
     before the first definition or theorem).  Returns ``None`` if the
     toc result is empty.
 
-    Pure (no pet, no I/O) so it can be unit-tested in isolation and
-    runs *outside* the pet lock.
+    Pure (no pyrocq, no I/O) so it can be unit-tested in isolation and
+    runs *outside* the pyrocq lock.
     """
     if not toc_result:
         return None
 
-    lines = problem_statement.splitlines()
+    lines = problem_statement.split("\n")  # Rocq ends lines on "\n" only
 
     all_elements: list[Any] = []
     for _section_name, elements in toc_result:
@@ -1343,30 +1392,30 @@ async def _extract_problem_structure(
     workspace: str,
     lifespan_state: dict[str, Any],
 ) -> ProblemStructure | dict[str, Any] | None:
-    """Extract the structure of a problem statement using pytanque toc.
+    """Extract the structure of a problem statement using pyrocq toc.
 
-    Writes the problem_statement to a temp file, runs toc under the pet
+    Writes the problem_statement to a temp file, runs toc under the pyrocq
     lock, releases the lock, then transforms the toc result into a
     ``ProblemStructure``.  The transformation is pure
     (:func:`_toc_result_to_problem_structure`) and runs outside the
-    lock, keeping pet contention bounded.
+    lock, keeping pyrocq contention bounded.
 
     Three-way return:
 
     - ``ProblemStructure`` on success.
-    - A failure dict (carrying ``pet_restarted: True`` when relevant)
-      when pet died or memory was exhausted during toc.  The caller
+    - A failure dict (carrying ``pyrocq_restarted: True`` when relevant)
+      when pyrocq died or memory was exhausted during toc.  The caller
       must propagate this dict back to the agent rather than falling
-      through to Phase 3 — otherwise the ``pet_restarted`` signal is
+      through to Phase 3 — otherwise the ``pyrocq_restarted`` signal is
       swallowed and the agent never learns to call ``rocq_diag``.
-    - ``None`` when pet is unavailable or toc returned no data — Phase
+    - ``None`` when pyrocq is unavailable or toc returned no data — Phase
       3 fallback applies.
     """
     _temp_files: list[str] = []
 
-    def _do_toc(pet: Any) -> Any:
+    def _do_toc(pyrocq: Any) -> Any:
         ws = str(Path(workspace).resolve())
-        _server._set_workspace_if_needed(pet, workspace, lifespan_state)
+        _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
         with tempfile.NamedTemporaryFile(
             suffix=".v", mode="w", delete=False, dir=ws
         ) as f:
@@ -1375,12 +1424,12 @@ async def _extract_problem_structure(
             tmp_path = f.name
         _temp_files.append(tmp_path)
         try:
-            from pytanque import PetanqueError
+            from pyrocq import RocqError
         except ImportError:
-            PetanqueError = Exception  # type: ignore[assignment,misc]
+            RocqError = Exception  # type: ignore[assignment,misc]
         try:
-            return pet.toc(tmp_path)
-        except (PetanqueError, OSError):
+            return pyrocq.toc(tmp_path, timeout=_server.doc_budget())
+        except (RocqError, OSError):
             return None
         finally:
             _server._cleanup_compiler_artifacts(tmp_path)
@@ -1389,18 +1438,18 @@ async def _extract_problem_structure(
         for p in _temp_files:
             _server._cleanup_compiler_artifacts(p)
 
-    toc_result = await _server._run_with_pet(
+    toc_result = await _server._run_with_pyrocq(
         _do_toc,
         lifespan_state,
         "rocq_verify",
         on_timeout=_on_timeout,
     )
 
-    # Distinguish three outcomes: pet-restart (must surface), other
-    # pet-side failure (Phase 3 fallback is fine), and "toc returned
+    # Distinguish three outcomes: pyrocq-restart (must surface), other
+    # pyrocq-side failure (Phase 3 fallback is fine), and "toc returned
     # nothing" (also Phase 3).
     if isinstance(toc_result, dict):
-        if toc_result.get("pet_restarted"):
+        if toc_result.get("pyrocq_restarted"):
             return toc_result
         return None
     if toc_result is None:
@@ -1695,7 +1744,7 @@ async def _run_phase2_shared_defs(
         problem_statement, workspace, lifespan_state
     )
 
-    # Pet died during toc — surface pet_restarted to the caller instead
+    # Pyrocq died during toc — surface pyrocq_restarted to the caller instead
     # of silently falling through to Phase 3.  Without this the
     # rocq_diag breadcrumb on the wrapper docstring is unreachable
     # through the Phase 2 path.

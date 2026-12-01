@@ -2278,6 +2278,37 @@ class TestRunCheckBodyWithinLimit:
 class TestKillPyrocq:
     """Unit tests for _kill_pyrocq process termination."""
 
+    def test_kill_never_signals_a_foreign_process_group(self):
+        """A mock (or any client) whose ``_own_pgrp`` is not exactly True, or
+        whose group is init's (1) or ours, must never get a group signal:
+        a MagicMock's pid converts to 1, and killpg(1, ...) on Linux took
+        down the CI runner."""
+        import os
+        from unittest.mock import MagicMock, patch
+
+        from rocq_mcp.server import _kill_pyrocq
+
+        cases = []
+        m = MagicMock()  # _own_pgrp is a truthy MagicMock, pid -> 1
+        m.process.poll.return_value = None
+        cases.append((m, None))
+        m = MagicMock()
+        m._own_pgrp = True
+        m.process.poll.return_value = None
+        cases.append((m, 1))  # init's group
+        m = MagicMock()
+        m._own_pgrp = True
+        m.process.poll.return_value = None
+        cases.append((m, os.getpgrp()))  # our own group
+        for pyrocq, pgid in cases:
+            with (
+                patch("rocq_mcp.server.os.killpg") as killpg,
+                patch("rocq_mcp.server.os.getpgid", return_value=pgid),
+            ):
+                _kill_pyrocq(pyrocq)
+            killpg.assert_not_called()
+            pyrocq.process.terminate.assert_called_once()
+
     def test_kill_pyrocq_none(self):
         """_kill_pyrocq with None pyrocq is a no-op."""
         from rocq_mcp.server import _kill_pyrocq

@@ -1138,10 +1138,21 @@ def _kill_pyrocq(pyrocq: Any) -> None:
     if pyrocq.process.poll() is not None:
         _try_close_pyrocq(pyrocq)
         return
+
+    def _own_group() -> int | None:
+        """pyrocq's own process group, or None when it must not be signalled
+        as a group: not set up by _ensure_pyrocq (``_own_pgrp`` exactly
+        True), or a group that is not pyrocq's (init's, or ours)."""
+        if getattr(pyrocq, "_own_pgrp", False) is not True:
+            return None
+        pgid = os.getpgid(pyrocq.process.pid)
+        if pgid <= 1 or pgid == os.getpgrp():
+            return None
+        return pgid
+
     try:
-        if getattr(pyrocq, "_own_pgrp", False):
-            # Safe: pyrocq has its own process group
-            pgid = os.getpgid(pyrocq.process.pid)
+        pgid = _own_group()
+        if pgid is not None:
             os.killpg(pgid, signal.SIGTERM)
         else:
             # Fallback: only kill the direct child
@@ -1149,8 +1160,8 @@ def _kill_pyrocq(pyrocq: Any) -> None:
         try:
             pyrocq.process.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            if getattr(pyrocq, "_own_pgrp", False):
-                pgid = os.getpgid(pyrocq.process.pid)
+            pgid = _own_group()
+            if pgid is not None:
                 os.killpg(pgid, signal.SIGKILL)
             else:
                 pyrocq.process.kill()

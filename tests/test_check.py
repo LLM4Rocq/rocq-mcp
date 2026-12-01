@@ -947,6 +947,7 @@ class TestCheckClientTimeout:
         )
         mock_pyrocq = MagicMock()
         mock_pyrocq.process.poll.return_value = None  # still alive
+        mock_pyrocq._own_pgrp = False  # never signal a process group
         mock_pyrocq.run.side_effect = RocqError(CLIENT_TIMEOUT, "Timeout on request 3")
         lifespan_state = _make_lifespan_state()
         lifespan_state["pyrocq_client"] = mock_pyrocq

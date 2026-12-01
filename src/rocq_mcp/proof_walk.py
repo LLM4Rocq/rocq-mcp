@@ -315,12 +315,47 @@ def collect_file_errors(
         return None
 
     errors: list[ProofError] = []
+    created: list[Any] = []  # states of the walk, released at the end
+    try:
+        return _walk(
+            pyrocq,
+            file,
+            chunks,
+            lines,
+            state,
+            errors,
+            created,
+            per_call_timeout,
+            max_errors,
+            RocqError,
+        )
+    finally:
+        try:
+            pyrocq.release(created)
+        except Exception:
+            pass
+
+
+def _walk(
+    pyrocq,
+    file,
+    chunks,
+    lines,
+    state,
+    errors,
+    created,
+    per_call_timeout,
+    max_errors,
+    RocqError,
+):  # noqa: ANN001
+    """The loop of :func:`collect_file_errors`."""
     for idx, chunk in enumerate(chunks):
         body = _chunk_text(lines, chunk)
         if not body.strip():
             continue
         try:
             state = pyrocq.run(state, body, timeout=per_call_timeout)
+            created.append(state)
         except RocqError as e:
             code = getattr(e, "code", -32003)
             message = getattr(e, "message", "") or str(e)

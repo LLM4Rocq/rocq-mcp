@@ -1023,6 +1023,11 @@ _pyrocq_lock = threading.Lock()
 # here to break the circular dependency (server -> interactive -> server).
 _pyrocq_invalidation_hooks: list[Callable[[], None]] = []
 
+# Called with the pyrocq client each time a pyrocq call acquires it (lock
+# held), before the call runs: e.g. releasing states that left rocq-mcp's
+# tables (interactive.release_pending).
+_pyrocq_acquire_hooks: list[Callable[[Any], None]] = []
+
 
 class _PyrocqLockTimeout(Exception):
     """Lock acquisition timed out (distinct from asyncio.TimeoutError).
@@ -1730,6 +1735,8 @@ async def _run_with_pyrocq(
         _pyrocq_deadline.set(deadline)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
+            for hook in _pyrocq_acquire_hooks:
+                hook(pyrocq)
             return fn(pyrocq)
         finally:
             lock.release()

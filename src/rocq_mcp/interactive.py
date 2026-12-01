@@ -247,7 +247,7 @@ def _get_or_create_import_state(
 
     # Bound cache size (FIFO eviction)
     if len(_import_cache) > _MAX_IMPORT_CACHE_SIZE:
-        del _import_cache[next(iter(_import_cache))]
+        _queue_release(_import_cache.pop(next(iter(_import_cache))).state)
 
     return state
 
@@ -339,6 +339,48 @@ class _StateEntry:
 _state_table: "OrderedDict[int, _StateEntry]" = OrderedDict()
 _state_next_id: int = 1
 
+# pyrocq-server keeps every state it hands out until it is released.  States
+# that leave the state table (LRU eviction, _state_remove) or the import
+# cache are queued here and released at the next pyrocq call, when the lock
+# is held (see release_pending, registered with _server).  A queued state
+# still referenced by another table entry or by the import cache is kept.
+_pending_release: list[Any] = []
+
+
+def _queue_release(state: Any) -> None:
+    if state is not None:
+        _pending_release.append(state)
+
+
+def release_pending(pyrocq: Any) -> None:
+    """Release on pyrocq-server the queued states nothing references any
+    more.  Errors are ignored: releasing is only memory hygiene."""
+    if not _pending_release:
+        return
+    live = {getattr(e.state, "st", None) for e in _state_table.values()}
+    live |= {getattr(c.state, "st", None) for c in _import_cache.values()}
+    seen: set[Any] = set()
+    states = []
+    for s in _pending_release:
+        st = getattr(s, "st", None)
+        if st is None or st in live or st in seen:
+            continue
+        seen.add(st)
+        states.append(s)
+    _pending_release.clear()
+    if states:
+        try:
+            pyrocq.release(states)
+        except Exception:
+            pass
+
+
+def _release_now(pyrocq: Any, states: list[Any]) -> None:
+    """Release *states* (created by this call and stored nowhere) at once,
+    except those the state table or the import cache references."""
+    _pending_release.extend(s for s in states if s is not None)
+    release_pending(pyrocq)
+
 
 def _state_add(
     state: Any,
@@ -380,7 +422,7 @@ def _state_add(
     )
     # Evict LRU entries when table exceeds max size.
     while len(_state_table) > _MAX_STATES:
-        _state_table.popitem(last=False)
+        _queue_release(_state_table.popitem(last=False)[1].state)
     return sid
 
 
@@ -398,8 +440,10 @@ def _state_get(state_id: int) -> _StateEntry | None:
 
 
 def _state_remove(state_id: int) -> None:
-    """Drop a state from the table."""
-    _state_table.pop(state_id, None)
+    """Drop a state from the table (and release it on pyrocq-server)."""
+    entry = _state_table.pop(state_id, None)
+    if entry is not None:
+        _queue_release(entry.state)
 
 
 def _state_get_or_error(state_id: int) -> tuple[_StateEntry | None, str | None]:
@@ -428,6 +472,8 @@ def _state_get_or_error(state_id: int) -> tuple[_StateEntry | None, str | None]:
 def _state_invalidate_all() -> None:
     """Clear all states (called on pyrocq crash/invalidation)."""
     _state_table.clear()
+    # The states died with the server: nothing to release.
+    _pending_release.clear()
 
 
 def _resolve_check_base_state(
@@ -556,6 +602,7 @@ def _reconstruct_tactic_path(state_id: int) -> _TacticPathResult:
 
 _server._pyrocq_invalidation_hooks.append(_invalidate_import_cache)
 _server._pyrocq_invalidation_hooks.append(_state_invalidate_all)
+_server._pyrocq_acquire_hooks.append(release_pending)
 
 
 # ---------------------------------------------------------------------------
@@ -1978,6 +2025,7 @@ async def run_step_multi(
 
         total_feedback_size = 0
 
+        explored: list[Any] = []  # states of successful tactics, stored nowhere
         for tactic in tactics:
             tac = tactic.strip()
             # Focus/bullet tokens ({, }, -, +, * runs) must stay bare:
@@ -1990,6 +2038,7 @@ async def run_step_multi(
             entry_dict: dict[str, Any] = {"tactic": tac}
             try:
                 new_state = pyrocq.run(parent_state, tac, timeout=tac_rocq_timeout)
+                explored.append(new_state)
 
                 # Collect per-tactic feedback if any.
                 if total_feedback_size < _MAX_TOTAL_FEEDBACK:
@@ -2033,7 +2082,9 @@ async def run_step_multi(
 
             partial_state["partial_results"].append(entry_dict)
 
-        # Read-only exploration — do NOT update state table
+        # Read-only exploration — do NOT update state table; release the
+        # explored states on pyrocq-server.
+        _release_now(pyrocq, explored)
         resp: dict[str, Any] = {
             "success": True,
             "results": list(partial_state["partial_results"]),

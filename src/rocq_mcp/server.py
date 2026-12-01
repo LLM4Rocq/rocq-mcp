@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import os
 import re
 import shlex
@@ -1627,6 +1628,25 @@ async def _handle_pyrocq_failure(
     return resp
 
 
+# Deadline (time.monotonic()) of the pyrocq call in progress, set by
+# _run_with_pyrocq: document-checking requests pass the time left to
+# pyrocq-server as their budget (see doc_budget), so the server stops a slow
+# file itself -- answering TIMEOUT and keeping its states -- before the hard
+# timeout of _run_with_pyrocq has to kill it.
+_pyrocq_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_pyrocq_deadline", default=None
+)
+
+
+def doc_budget() -> float | None:
+    """The budget (seconds) to give pyrocq for checking a document in the
+    current pyrocq call; ``None`` outside one."""
+    deadline = _pyrocq_deadline.get()
+    if deadline is None:
+        return None
+    return max(0.1, deadline - time.monotonic())
+
+
 async def _run_with_pyrocq(
     fn: Callable[[Any], Any],
     lifespan_state: dict[str, Any],
@@ -1686,7 +1706,7 @@ async def _run_with_pyrocq(
     ``"memory_exhausted"``, ``"lock_contended"``, ``"unavailable"``).
     """
     try:
-        from pyrocq import CLIENT_TIMEOUT, RocqError
+        from pyrocq import CLIENT_TIMEOUT, TIMEOUT, RocqError
     except ImportError:
         return _fail(
             lifespan_state if auto_record else None,
@@ -1727,10 +1747,16 @@ async def _run_with_pyrocq(
     # lock contention, not a pyrocq hang.
     lock_timeout = _timeout * 0.8
 
+    # The server's own budget ends a little before the hard timeout, so a
+    # slow document is stopped by pyrocq-server (states kept) rather than by
+    # killing it.
+    deadline = time.monotonic() + _timeout - min(2.0, 0.2 * _timeout)
+
     def _execute() -> Any:
         lock = _pyrocq_lock  # capture local ref (survives _force_release_pyrocq_lock)
         if not lock.acquire(timeout=lock_timeout):
             raise _PyrocqLockTimeout("Could not acquire pyrocq lock")
+        _pyrocq_deadline.set(deadline)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
             restart_notice = lifespan_state.pop("pyrocq_restart_notice", None)
@@ -1796,6 +1822,19 @@ async def _run_with_pyrocq(
                 auto_record=auto_record,
             )
         except RocqError as e:
+            if e.code == TIMEOUT:
+                # pyrocq-server ran out of the budget it was given and is
+                # still healthy: no restart, every state is kept.
+                return await _handle_pyrocq_failure(
+                    lifespan_state,
+                    tool,
+                    reason="timeout",
+                    error=(
+                        f"{e.message} Retry with "
+                        f"`{tool}(..., timeout=<seconds>)` for a larger budget."
+                    ),
+                    auto_record=auto_record,
+                )
             if e.code == CLIENT_TIMEOUT:
                 # The pyrocq client gave up waiting for a reply (a per-call
                 # timeout): pyrocq-server is still busy with the request, so

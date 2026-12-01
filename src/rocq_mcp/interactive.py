@@ -234,7 +234,9 @@ def _get_or_create_import_state(
     # Position past the last line so all imports are in scope.
     # +1 ensures consistency with _get_file_end_state line counting.
     end_line = cache_content.count("\n") + 1
-    state = pyrocq.get_state_at_pos(str(cache_file), end_line, 0)
+    state = pyrocq.get_state_at_pos(
+        str(cache_file), end_line, 0, timeout=_server.doc_budget()
+    )
 
     _import_cache[imports_key] = _CachedImportContext(
         state=state,
@@ -288,7 +290,7 @@ def _get_file_end_state(
     # +1 ensures files without a trailing newline still capture the last line.
     end_line = content.count("\n") + 1
 
-    return pyrocq.get_state_at_pos(resolved, end_line, 0)
+    return pyrocq.get_state_at_pos(resolved, end_line, 0, timeout=_server.doc_budget())
 
 
 def _invalidate_import_cache() -> None:
@@ -1046,7 +1048,7 @@ def _toc_names_cached(pyrocq: Any, resolved_file: str) -> list[str]:
     if key in _TOC_CACHE:
         return _TOC_CACHE[key]
     try:
-        toc_result = pyrocq.toc(resolved_file)
+        toc_result = pyrocq.toc(resolved_file, timeout=_server.doc_budget())
         try:
             source = Path(resolved_file).read_text()
         except OSError:
@@ -1209,7 +1211,7 @@ async def run_toc(
 
     def _do_toc(pyrocq: Any) -> dict[str, Any]:
         _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
-        toc_result = pyrocq.toc(file_path)
+        toc_result = pyrocq.toc(file_path, timeout=_server.doc_budget())
 
         # Format the result as readable text
         lines: list[str] = [f"File: {file}"]
@@ -1261,7 +1263,9 @@ def _build_position_start_result(
     full rule.
     """
     _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
-    state = pyrocq.get_state_at_pos(resolved_file, line, character)
+    state = pyrocq.get_state_at_pos(
+        resolved_file, line, character, timeout=_server.doc_budget()
+    )
 
     file_mtime: float | None = None
     tracked_file: str | None = None
@@ -1311,7 +1315,7 @@ def _build_theorem_start_result(
     """Return the rocq_start-style payload for a theorem-based state."""
     _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
     try:
-        state = pyrocq.start(resolved_file, theorem)
+        state = pyrocq.start(resolved_file, theorem, timeout=_server.doc_budget())
     except Exception as e:
         # Best-effort enrichment: when pyrocq reports that ``theorem`` does
         # not exist in *file* (THEOREM_NOT_FOUND), attach the file's symbol

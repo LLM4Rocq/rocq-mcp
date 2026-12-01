@@ -1427,7 +1427,7 @@ async def _extract_problem_structure(
         except ImportError:
             RocqError = Exception  # type: ignore[assignment,misc]
         try:
-            return pyrocq.toc(tmp_path)
+            return pyrocq.toc(tmp_path, timeout=_server.doc_budget())
         except (RocqError, OSError):
             return None
         finally:

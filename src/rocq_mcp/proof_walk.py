@@ -94,6 +94,14 @@ def _split_into_lines(source: str) -> list[str]:
     return source.splitlines()
 
 
+def _doc_budget() -> float | None:
+    """The document-checking budget of the current pyrocq call (see
+    :func:`rocq_mcp.server.doc_budget`)."""
+    from rocq_mcp import server as _server
+
+    return _server.doc_budget()
+
+
 def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
     """Run ``pyrocq.toc(file)``, returning ``None`` on any expected failure.
 
@@ -108,7 +116,7 @@ def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
         RocqError = ()  # type: ignore[assignment]
 
     try:
-        return pyrocq.toc(file)
+        return pyrocq.toc(file, timeout=_doc_budget())
     except (RocqError, ValueError):
         return None
 
@@ -341,7 +349,9 @@ def collect_file_errors(
                 break
             resume_line = chunks[idx + 1].start_line
             try:
-                state = pyrocq.get_state_at_pos(file, resume_line, 0)
+                state = pyrocq.get_state_at_pos(
+                    file, resume_line, 0, timeout=_doc_budget()
+                )
             except Exception:
                 break
 

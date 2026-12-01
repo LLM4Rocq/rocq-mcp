@@ -87,7 +87,7 @@ class _MockPyrocq:
     calls: list[tuple[str, str]] = field(default_factory=list)
     resume_calls: list[tuple[str, int]] = field(default_factory=list)
 
-    def toc(self, file: str) -> Any:
+    def toc(self, file: str, timeout: float | None = None) -> Any:
         if self.toc_raises is not None:
             raise self.toc_raises
         return self.toc_result
@@ -102,7 +102,9 @@ class _MockPyrocq:
         assert self.run_handler is not None, "run_handler not configured"
         return self.run_handler(state, body, timeout)
 
-    def get_state_at_pos(self, file: str, line: int, char: int) -> Any:
+    def get_state_at_pos(
+        self, file: str, line: int, char: int, timeout: float | None = None
+    ) -> Any:
         self.resume_calls.append((file, line))
         if self.resume_handler is None:
             return ("resumed", line)

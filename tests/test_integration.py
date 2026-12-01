@@ -795,6 +795,53 @@ class TestVoRebuildRestartsPyrocq:
 
 
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
+class TestDocumentBudget:
+    """A slow sentence in a file is stopped by pyrocq-server itself (the
+    per-call timeout is passed down as its budget): the call fails with
+    reason="timeout", but the server is not killed and states survive."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_slow_document_times_out_without_restart(
+        self, lifespan_state, tmp_path
+    ):
+        from rocq_mcp.server import rocq_check, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Ok.v").write_text("Theorem ok : True.\nProof. exact I. Qed.\n")
+        (tmp_path / "Slow.v").write_text(
+            "Goal True. Proof. let rec f n := f (S n) in f 0. Abort.\n"  # loops
+            "Theorem t : True.\nProof. exact I. Qed.\n"
+        )
+
+        ok = await rocq_start(file="Ok.v", theorem="ok", workspace=ws, ctx=ctx)
+        assert ok["success"] is True, ok
+        spawns = lifespan_state["total_spawns"]
+        pid = lifespan_state["pyrocq_client"].process.pid
+
+        slow = await rocq_start(
+            file="Slow.v", theorem="t", workspace=ws, timeout=4, ctx=ctx
+        )
+        assert slow["success"] is False
+        assert slow["reason"] == "timeout"
+        assert "Timeout" in slow["error"]
+        assert not slow.get("pyrocq_restarted")
+        # Same server process, and the earlier state still works.
+        assert lifespan_state["total_spawns"] == spawns
+        assert lifespan_state["pyrocq_client"].process.pid == pid
+        res = await rocq_check(body="exact I.", from_state=ok["state_id"], ctx=ctx)
+        assert res["success"] is True and res["proof_finished"] is True
+
+
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestQueryStepWorkflow:
     """End-to-end: query to search, then start+check to prove a theorem."""
 

@@ -2496,7 +2496,8 @@ async def rocq_toc(
 
     Returns a hierarchical outline showing what is defined in the file.
     Useful for understanding a file before working with it, or finding
-    the name of a theorem to prove.
+    the name of a theorem to prove.  Errors in the file are listed in
+    ``file_diagnostics`` (0-based line / character).
 
     Does NOT require a rocq_start session.
 
@@ -2553,6 +2554,8 @@ async def rocq_start(
     """Start an interactive proof session — see goals, explore tactics.
 
     Returns a state_id for use with rocq_check and rocq_step_multi.
+    If the file has errors before that point (e.g. a failed ``Require``),
+    they are listed in ``file_diagnostics`` (0-based line / character).
     Also returns the current proof goals at the starting position,
     so this tool can be used to inspect goals at any point in a file.
     For a position inside a proof, the response also carries

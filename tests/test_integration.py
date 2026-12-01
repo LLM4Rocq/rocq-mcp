@@ -792,6 +792,49 @@ class TestVoRebuild:
 
 
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
+class TestFileDiagnostics:
+    """Errors earlier in a file (a failed Require or Definition) are
+    reported as ``file_diagnostics`` by rocq_start and rocq_toc, even when
+    the requested theorem itself starts fine."""
+
+    @pytest.fixture
+    def lifespan_state(self):
+        from rocq_mcp.server import _invalidate_pyrocq
+        from tests.conftest import make_lifespan_state
+
+        state = make_lifespan_state(full=True)
+        yield state
+        _invalidate_pyrocq(state)
+
+    async def test_earlier_errors_are_reported(self, lifespan_state, tmp_path):
+        from rocq_mcp.server import rocq_start, rocq_toc
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Broken.v").write_text(
+            "From NoSuchLib Require Import Missing.\n"
+            "Definition bad : nat := true.\n"
+            "Theorem t : True.\nProof. exact I. Qed.\n"
+        )
+        (tmp_path / "Clean.v").write_text("Theorem c : True.\nProof. exact I. Qed.\n")
+
+        start = await rocq_start(file="Broken.v", theorem="t", workspace=ws, ctx=ctx)
+        assert start["success"] is True, start
+        diags = start["file_diagnostics"]
+        assert [d["line"] for d in diags] == [0, 1]
+        assert "NoSuchLib" in diags[0]["message"]
+
+        toc = await rocq_toc(file="Broken.v", workspace=ws, ctx=ctx)
+        assert toc["success"] is True, toc
+        assert [d["line"] for d in toc["file_diagnostics"]] == [0, 1]
+        assert "bad" in toc["output"]  # the failed Definition is still listed
+
+        clean = await rocq_start(file="Clean.v", theorem="c", workspace=ws, ctx=ctx)
+        assert clean["success"] is True
+        assert "file_diagnostics" not in clean
+
+
+@pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestDocumentBudget:
     """A slow sentence in a file is stopped by pyrocq-server itself (the
     per-call timeout is passed down as its budget): the call fails with

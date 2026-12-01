@@ -1271,7 +1271,20 @@ async def run_toc(
                 output[:_MAX_QUERY_OUTPUT]
                 + f"\n... (truncated, {len(output)} total chars)"
             )
-        return {"success": True, "output": output or f"File: {file}\n  (empty)"}
+        resp: dict[str, Any] = {
+            "success": True,
+            "output": output or f"File: {file}\n  (empty)",
+        }
+        # The errors of the whole file (toc has just checked all of it, so
+        # the state at its end is cheap).
+        try:
+            end = pyrocq.get_state_at_pos(
+                file_path, 10**9, 0, timeout=_server.doc_budget()
+            )
+        except Exception:
+            end = None
+        _attach_file_diagnostics(resp, end)
+        return resp
 
     return await _server._run_with_pyrocq(
         _do_toc,
@@ -1286,6 +1299,37 @@ async def run_toc(
 # ---------------------------------------------------------------------------
 
 _MAX_STEP_MULTI_TACTICS = 20
+
+
+_MAX_FILE_DIAGNOSTICS = 5
+_MAX_DIAGNOSTIC_CHARS = 500
+
+
+def _attach_file_diagnostics(resp: dict[str, Any], state: Any) -> None:
+    """Attach ``file_diagnostics``: the errors pyrocq found in the file
+    before *state* (it carries on after each one, so a "successful" state
+    can sit in a partly broken file: a failed ``Require`` or ``Definition``
+    above it).  0-based ``line`` / ``character``; at most
+    ``_MAX_FILE_DIAGNOSTICS`` entries, messages capped.  Absent when there
+    is none."""
+    diags = list(getattr(state, "diagnostics", None) or [])
+    if not diags:
+        return
+    entries = []
+    for d in diags[:_MAX_FILE_DIAGNOSTICS]:
+        message = d.message
+        if len(message) > _MAX_DIAGNOSTIC_CHARS:
+            message = message[:_MAX_DIAGNOSTIC_CHARS] + " ..."
+        entries.append(
+            {
+                "line": d.range.start.line,
+                "character": d.range.start.character,
+                "message": message,
+            }
+        )
+    resp["file_diagnostics"] = entries
+    if len(diags) > _MAX_FILE_DIAGNOSTICS:
+        resp["file_diagnostics_truncated"] = len(diags)
 
 
 def _build_position_start_result(
@@ -1346,6 +1390,7 @@ def _build_position_start_result(
     }
     if focus_depth is not None:
         result["focus_depth"] = focus_depth
+    _attach_file_diagnostics(result, state)
     return result
 
 
@@ -1423,6 +1468,7 @@ def _build_theorem_start_result(
     }
     if focus_depth is not None:
         result["focus_depth"] = focus_depth
+    _attach_file_diagnostics(result, state)
     return result
 
 

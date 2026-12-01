@@ -927,6 +927,37 @@ class TestDocumentBudget:
         res = await rocq_check(body="exact I.", from_state=ok["state_id"], ctx=ctx)
         assert res["success"] is True and res["proof_finished"] is True
 
+    async def test_slow_query_times_out_without_restart(self, lifespan_state, tmp_path):
+        """rocq_query passes its budget to pyrocq-server: a slow command is
+        stopped by the server itself (reason="timeout"), not killed."""
+        from rocq_mcp.server import rocq_check, rocq_query, rocq_start
+
+        ctx = _MockContext(lifespan_state)
+        ws = str(tmp_path)
+        (tmp_path / "Ok.v").write_text("Theorem ok : True.\nProof. exact I. Qed.\n")
+        ok = await rocq_start(file="Ok.v", theorem="ok", workspace=ws, ctx=ctx)
+        assert ok["success"] is True, ok
+        spawns = lifespan_state["total_spawns"]
+        pid = lifespan_state["pyrocq_client"].process.pid
+
+        slow = await rocq_query(
+            # 2^60 negb steps, in constant memory.
+            command=(
+                "Eval cbv in (fix f (n : nat) (b : bool) {struct n} : bool := "
+                "match n with 0 => negb b | S m => f m (f m b) end) 60 true."
+            ),
+            workspace=ws,
+            timeout=3,
+            ctx=ctx,
+        )
+        assert slow["success"] is False, slow
+        assert slow["reason"] == "timeout"
+        assert not slow.get("pyrocq_restarted")
+        assert lifespan_state["total_spawns"] == spawns
+        assert lifespan_state["pyrocq_client"].process.pid == pid
+        res = await rocq_check(body="exact I.", from_state=ok["state_id"], ctx=ctx)
+        assert res["success"] is True and res["proof_finished"] is True
+
 
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 class TestQueryStepWorkflow:

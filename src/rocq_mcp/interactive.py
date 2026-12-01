@@ -771,7 +771,7 @@ async def run_query(
         # server may still be busy).
         transient = [state]
         try:
-            state = pyrocq.run(state, cmd)
+            state = pyrocq.run(state, cmd, timeout=_server.doc_budget())
             transient.append(state)
         except BaseException:
             for s in transient:

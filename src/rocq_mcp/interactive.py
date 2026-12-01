@@ -165,18 +165,6 @@ def _try_get_goals(pyrocq: Any, state: Any) -> str | None:
 _PYROCQ_TIMEOUT_GRACE: float = float(os.environ.get("ROCQ_PYROCQ_TIMEOUT_GRACE", "10"))
 
 
-def _is_timeout_eligible(tac: str) -> bool:
-    """Check if a tactic can be wrapped with Rocq's Timeout command.
-
-    Timeout N can only wrap commands that end with '.' and do NOT
-    start with bullet markers: '-', '+', '*'.
-    """
-    stripped = tac.strip()
-    if not stripped.endswith("."):
-        return False
-    return not stripped.startswith(("-", "+", "*"))
-
-
 def _compute_hard_timeout(soft_timeout: float) -> float:
     """Compute the process-level hard timeout from the Rocq-level soft timeout."""
     return soft_timeout + _PYROCQ_TIMEOUT_GRACE
@@ -1605,13 +1593,9 @@ def _run_one_check_command(
     from pyrocq import CLIENT_TIMEOUT, RocqError
 
     try:
-        if _is_timeout_eligible(cmd) and timeout >= 1:
-            if is_single:
-                rocq_timeout: int | None = int(timeout)
-            else:
-                rocq_timeout = max(1, int(timeout / total_commands))
-        else:
-            rocq_timeout = None
+        # pyrocq bounds the run of any text (bullets included) inside
+        # Rocq, with a float budget in seconds.
+        rocq_timeout: float | None = timeout if is_single else timeout / total_commands
 
         new_state = pyrocq.run(state, cmd, timeout=rocq_timeout)
 
@@ -1998,12 +1982,7 @@ async def run_step_multi(
             if not _is_focus_token(tac) and not tac.endswith("."):
                 tac += "."
 
-            per_tactic_budget = max(1, int(_timeout / len(tactics)))
-            tac_rocq_timeout = (
-                per_tactic_budget
-                if _is_timeout_eligible(tac) and _timeout >= 1
-                else None
-            )
+            tac_rocq_timeout = _timeout / len(tactics)
 
             entry_dict: dict[str, Any] = {"tactic": tac}
             try:

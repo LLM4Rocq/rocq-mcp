@@ -9,7 +9,6 @@ import pytest
 
 import rocq_mcp.server as _server
 from rocq_mcp.interactive import (
-    _is_timeout_eligible,
     _compute_hard_timeout,
     _PYROCQ_TIMEOUT_GRACE,
 )
@@ -19,64 +18,6 @@ from tests.conftest import (
     mock_pyrocq as _mock_pyrocq,
     patch_psutil_rss as _patch_psutil_rss,
 )
-
-# ---------------------------------------------------------------------------
-# _is_timeout_eligible
-# ---------------------------------------------------------------------------
-
-
-class TestIsTimeoutEligible:
-    """Test tactic eligibility for Rocq Timeout wrapping."""
-
-    def test_normal_tactic(self):
-        assert _is_timeout_eligible("auto.") is True
-
-    def test_tactic_with_spaces(self):
-        assert _is_timeout_eligible("  auto.  ") is True
-
-    def test_bullet_dash(self):
-        assert _is_timeout_eligible("- auto.") is False
-
-    def test_bullet_plus(self):
-        assert _is_timeout_eligible("+ auto.") is False
-
-    def test_bullet_star(self):
-        assert _is_timeout_eligible("* auto.") is False
-
-    def test_no_dot(self):
-        assert _is_timeout_eligible("auto") is False
-
-    def test_brace_open(self):
-        # "{ auto. }" does not end with "." — not eligible
-        assert _is_timeout_eligible("{ auto. }") is False
-
-    def test_brace_close(self):
-        assert _is_timeout_eligible("}") is False
-
-    def test_intros(self):
-        assert _is_timeout_eligible("intros.") is True
-
-    def test_complex_tactic(self):
-        assert _is_timeout_eligible("rewrite IH; reflexivity.") is True
-
-    def test_empty(self):
-        assert _is_timeout_eligible("") is False
-
-    def test_only_dot(self):
-        assert _is_timeout_eligible(".") is True
-
-    def test_numbered_goal(self):
-        assert _is_timeout_eligible("1: auto.") is True
-
-    def test_double_bullet(self):
-        assert _is_timeout_eligible("-- auto.") is False
-
-    def test_whitespace_before_bullet(self):
-        assert _is_timeout_eligible("  - auto.") is False
-
-    def test_semicolon_chain(self):
-        assert _is_timeout_eligible("split; auto.") is True
-
 
 # ---------------------------------------------------------------------------
 # _compute_hard_timeout

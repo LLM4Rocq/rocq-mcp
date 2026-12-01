@@ -774,8 +774,8 @@ class TestStepMultiTimeoutBudget:
         for t in recorded_timeouts:
             assert t == 3, f"Expected per-tactic budget of 3, got {t}"
 
-    def test_per_tactic_timeout_minimum_is_one(self):
-        """Per-tactic budget is at least 1 even with many tactics."""
+    def test_per_tactic_budget_is_an_equal_float_share(self):
+        """Each tactic gets timeout / len(tactics), not rounded to seconds."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -804,8 +804,7 @@ class TestStepMultiTimeoutBudget:
             return_value=_make_complete_goals(goals=[])
         )
 
-        # Very short timeout with many tactics: 2s / 20 tactics = 0.1
-        # Should clamp to 1 via max(1, int(...))
+        # Short timeout with many tactics: 2s / 20 tactics = 0.1s each.
         lifespan_state = make_lifespan_state(pyrocq_timeout=2.0)
         lifespan_state["current_workspace"] = "/tmp"
 
@@ -825,12 +824,14 @@ class TestStepMultiTimeoutBudget:
             )
 
         assert result["success"] is True
-        # max(1, int(2.0 / 20)) = max(1, 0) = 1
+        assert len(recorded_timeouts) == 20
         for t in recorded_timeouts:
-            assert t == 1, f"Expected minimum per-tactic budget of 1, got {t}"
+            assert t == pytest.approx(0.1), f"Expected a 0.1s budget, got {t}"
 
-    def test_non_eligible_tactics_get_none_timeout(self):
-        """Tactics that are not timeout-eligible (e.g., bullets) get timeout=None."""
+    def test_bullets_and_braces_get_a_budget_too(self):
+        """pyrocq bounds any text inside Rocq: bullets and braces are not
+        exempt from the per-tactic budget (they were with pytanque's
+        ``Timeout N cmd`` rewriting)."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -862,9 +863,6 @@ class TestStepMultiTimeoutBudget:
         lifespan_state = make_lifespan_state()
         lifespan_state["current_workspace"] = "/tmp"
 
-        # Mix of eligible and non-eligible tactics
-        # Bullet markers (-/+/*) are not timeout-eligible
-        # { and } are not timeout-eligible (no dot ending)
         with (
             patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
             patch("rocq_mcp.server._set_workspace_if_needed"),
@@ -880,14 +878,9 @@ class TestStepMultiTimeoutBudget:
         assert result["success"] is True
         assert len(recorded_calls) == 4
 
-        # "auto." is eligible -> should get a numeric timeout
-        assert recorded_calls[0]["timeout"] is not None
-        # "- simpl." starts with bullet '-' -> not eligible -> None
-        assert recorded_calls[1]["timeout"] is None
-        # "{" does not end with "." -> not eligible -> None
-        assert recorded_calls[2]["timeout"] is None
-        # "}" does not end with "." -> not eligible -> None
-        assert recorded_calls[3]["timeout"] is None
+        budgets = [c["timeout"] for c in recorded_calls]
+        assert all(b is not None for b in budgets)
+        assert len(set(budgets)) == 1  # an equal share for each tactic
 
 
 # ---------------------------------------------------------------------------

@@ -394,19 +394,24 @@ def _queue_release(state: Any) -> None:
 def release_pending(pyrocq: Any) -> None:
     """Release on pyrocq-server the queued states nothing references any
     more.  Errors are ignored: releasing is only memory hygiene."""
+    global _pending_release
     if not _pending_release:
         return
-    live = {getattr(e.state, "st", None) for e in _state_table.values()}
-    live |= {getattr(c.state, "st", None) for c in _import_cache.values()}
+    # This runs on the worker thread while the event loop may touch the
+    # tables (LRU move_to_end, pop) or queue more states: take the queue
+    # (a state queued from now on waits for the next call) and work on
+    # snapshots of the tables.
+    taken, _pending_release = _pending_release, []
+    live = {getattr(e.state, "st", None) for e in list(_state_table.values())}
+    live |= {getattr(c.state, "st", None) for c in list(_import_cache.values())}
     seen: set[Any] = set()
     states = []
-    for s in _pending_release:
+    for s in taken:
         st = getattr(s, "st", None)
         if st is None or st in live or st in seen:
             continue
         seen.add(st)
         states.append(s)
-    _pending_release.clear()
     if states:
         try:
             pyrocq.release(states)

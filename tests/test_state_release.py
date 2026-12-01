@@ -89,6 +89,45 @@ class TestReleaseQueue:
         assert _int._pending_release == []
 
 
+class _Hooked:
+    """A state whose ``st`` runs *hook* the first time it is read (stands for
+    the event loop acting while release_pending scans on the worker
+    thread)."""
+
+    def __init__(self, st, hook):
+        self._st, self._hook = st, hook
+
+    @property
+    def st(self):
+        hook, self._hook = self._hook, None
+        if hook is not None:
+            hook()
+        return self._st
+
+
+class TestReleasePendingRace:
+    def test_table_mutated_during_the_scan(self):
+        hooked = _add(_state(81))
+        sid = _add(_state(80))
+
+        def evict():
+            _int._state_table.pop(sid, None)
+
+        _int._state_table[hooked].state = _Hooked(81, evict)
+        _int._queue_release(_state(82))
+        client = MagicMock()
+        _int.release_pending(client)  # no "mutated during iteration"
+        assert [s.st for s in client.release.call_args.args[0]] == [82]
+
+    def test_state_queued_during_the_scan_is_kept(self):
+        late = _state(91)
+        _int._queue_release(_Hooked(90, lambda: _int._queue_release(late)))
+        client = MagicMock()
+        _int.release_pending(client)
+        assert [s.st for s in client.release.call_args.args[0]] == [90]
+        assert _int._pending_release == [late]
+
+
 class TestImportCacheRecheck:
     """A cache hit still asks pyrocq-server for the state (it rechecks the
     file when a library was rebuilt); a new state replaces the entry and

@@ -268,3 +268,89 @@ class TestPyrocqTimeoutPath:
         if not hasattr(pyrocq, "MEMORY_LIMIT"):
             pytest.skip("pinned pyrocq predates MEMORY_LIMIT")
         assert _server._PYROCQ_MEMORY_LIMIT == pyrocq.MEMORY_LIMIT
+
+
+class TestMemoryLimitInsideCommands:
+    """A command over pyrocq-server's memory limit inside rocq_check /
+    rocq_step_multi is reported as memory_exhausted (not tactic_failed),
+    keeping partial results."""
+
+    @pytest.fixture(autouse=True)
+    def _reset(self):
+        from rocq_mcp.interactive import _state_invalidate_all
+
+        _state_invalidate_all()
+        _server._pyrocq_semaphore = None
+        yield
+        _state_invalidate_all()
+        _server._pyrocq_semaphore = None
+
+    def _setup(self, run_side_effect):
+        from collections import deque
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        import rocq_mcp.interactive as _int
+
+        sid = _int._state_add(
+            state=SimpleNamespace(st=1, proof_finished=False, feedback=[]),
+            file="t.v",
+            theorem="t",
+            workspace="/tmp",
+            parent_id=None,
+            tactic=None,
+            step=0,
+        )
+        client = MagicMock()
+        client._own_pgrp = False
+        client.process.poll.return_value = None  # alive
+        client.run.side_effect = run_side_effect
+        client.complete_goals.return_value = SimpleNamespace(
+            goals=[], stack=[], shelf=[], given_up=[]
+        )
+        ls = make_lifespan_state()
+        ls["pyrocq_client"] = client
+        ls["current_workspace"] = "/tmp"
+        ls["recent_errors"] = deque(maxlen=10)
+        return _int, sid, client, ls
+
+    @pytest.mark.asyncio
+    async def test_rocq_check(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from pyrocq import RocqError
+
+        ok = SimpleNamespace(st=2, proof_finished=False, feedback=[])
+        oom = RocqError(_server._PYROCQ_MEMORY_LIMIT, "Memory limit exceeded.")
+        _int, sid, client, ls = self._setup([ok, oom])
+        with patch.object(_server, "_ensure_pyrocq", return_value=client):
+            res = await _int.run_check(
+                body="idtac. big.", timeout=5.0, lifespan_state=ls, from_state=sid
+            )
+        assert res["success"] is False
+        assert res["reason"] == "memory_exhausted"
+        assert res["failed_command"] == "big."
+        assert res["commands_run"] == 1
+        assert ls["recent_errors"][-1]["reason"] == "memory_exhausted"
+
+    @pytest.mark.asyncio
+    async def test_rocq_step_multi(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from pyrocq import RocqError
+
+        ok = SimpleNamespace(st=2, proof_finished=False, feedback=[])
+        oom = RocqError(_server._PYROCQ_MEMORY_LIMIT, "Memory limit exceeded.")
+        _int, sid, client, ls = self._setup([ok, oom])
+        with (
+            patch.object(_server, "_ensure_pyrocq", return_value=client),
+            patch.object(_server, "_set_workspace_if_needed"),
+        ):
+            res = await _int.run_step_multi(
+                tactics=["idtac.", "big."], lifespan_state=ls, from_state=sid
+            )
+        assert res["success"] is True
+        reasons = [r.get("reason") for r in res["results"]]
+        assert reasons == [None, "memory_exhausted"]

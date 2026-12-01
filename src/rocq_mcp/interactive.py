@@ -1785,13 +1785,16 @@ def _run_one_check_command(
             lifespan_state.get("pyrocq_client")
         ):
             raise
-        _server._record_error(
-            lifespan_state,
-            "rocq_check",
-            e.message,
-            reason="tactic_failed",
+        # A command over pyrocq-server's memory limit is not rejected by
+        # Rocq: say so, but keep the partial results like a tactic failure.
+        reason = (
+            "memory_exhausted"
+            if e.code == _server._PYROCQ_MEMORY_LIMIT
+            else "tactic_failed"
         )
+        _server._record_error(lifespan_state, "rocq_check", e.message, reason=reason)
         failure = _build_check_failure_dict(
+            reason=reason,
             error_message=e.message,
             failed_command=cmd,
             command_index=command_index,
@@ -1805,6 +1808,7 @@ def _run_one_check_command(
 
 def _build_check_failure_dict(
     *,
+    reason: str = "tactic_failed",
     error_message: str,
     failed_command: str,
     command_index: int,
@@ -1821,7 +1825,7 @@ def _build_check_failure_dict(
     """
     result: dict[str, Any] = {
         "success": False,
-        "reason": "tactic_failed",
+        "reason": reason,
         "error": error_message,
         "failed_command": failed_command,
         "command_index": command_index,
@@ -2182,7 +2186,11 @@ async def run_step_multi(
                 # by Coq (live RocqError, pyrocq still alive) — not a
                 # transport-level crash.
                 entry_dict["success"] = False
-                entry_dict["reason"] = "tactic_failed"
+                entry_dict["reason"] = (
+                    "memory_exhausted"
+                    if e.code == _server._PYROCQ_MEMORY_LIMIT
+                    else "tactic_failed"
+                )
                 entry_dict["error"] = e.message
 
             partial_state["partial_results"].append(entry_dict)

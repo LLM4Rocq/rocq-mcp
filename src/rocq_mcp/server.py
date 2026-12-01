@@ -167,8 +167,8 @@ _RECENT_ERRORS_MAX: int = 20
 
 # pyrocq's error code for a request whose sentence exceeded pyrocq-server's
 # own memory limit (PYROCQ_MEMORY_MB); the server stops the sentence and
-# stays up.  Equals ``pyrocq.MEMORY_LIMIT``, which the pinned pyrocq does
-# not define yet: import it instead once the pin is bumped.
+# stays up.  Equals ``pyrocq.MEMORY_LIMIT`` (checked by a test); kept as a
+# constant so rocq-mcp imports without pyrocq installed.
 _PYROCQ_MEMORY_LIMIT: int = -32007
 
 # Multi-error walker tunables for ``rocq_compile_file``.  When CAP is 0

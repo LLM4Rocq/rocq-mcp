@@ -3,6 +3,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/LLM4Rocq/rocq-mcp/ci.yml?branch=main&style=for-the-badge)](https://github.com/LLM4Rocq/rocq-mcp/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg?style=for-the-badge)](https://www.python.org/downloads/)
 [![Rocq 9.0–9.3](https://img.shields.io/badge/rocq-9.0--9.3-blue.svg?style=for-the-badge)](https://rocq-prover.org/)
+[![OCaml 5.3+](https://img.shields.io/badge/ocaml-5.3+-blue.svg?style=for-the-badge)](https://ocaml.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg?style=for-the-badge)](https://github.com/LLM4Rocq/rocq-mcp/blob/main/LICENSE)
 
 An [MCP](https://modelcontextprotocol.io/) server for [Rocq](https://rocq-prover.org/) (formerly Coq) proof development. It exposes compilation, verification, querying, and interactive tactic stepping as MCP tools, so that LLM agents can write and check Rocq proofs.
@@ -15,6 +16,8 @@ An [MCP](https://modelcontextprotocol.io/) server for [Rocq](https://rocq-prover
 > **A note on this README.** The sections that follow are detailed reference documentation aimed primarily at **AI agents** consuming these tools (and the human operators briefing them).
 
 ## Prerequisites
+
+> **OCaml >= 5.3 is required** for the interactive tools: `pyrocq-server` does not build on older switches. If your switch is older, create a new one (`opam switch create rocq ocaml-base-compiler.5.3.0`), or stay on [rocq-mcp 0.3.1](https://github.com/LLM4Rocq/rocq-mcp/releases/tag/0.3.1) (coq-lsp backend).
 
 - **Rocq / Coq** -- `rocq c` must be on your `PATH`. If the workspace contains a `_RocqProject` or `_CoqProject` file, the server parses it for load-path flags (`-Q`, `-R`, `-I`). For **dune projects** (no `_CoqProject` but a `dune-project` file present), the server auto-detects load paths via `dune coq top` — or `dune rocq top` for modern `(using rocq ...)` projects — once per `(coq.theory ...)` / `(rocq.theory ...)` stanza, so multi-theory workspaces resolve cross-theory imports correctly, and writes a `_RocqProject` file in the workspace so that `pyrocq-server` also picks them up. This generated file stays in the workspace and should be added to `.gitignore`. Otherwise it defaults to `-Q <workspace> Test`.
 - **pyrocq-server** (from [pyrocq](https://github.com/LLM4Rocq/pyrocq), Rocq 9.0 or later, OCaml >= 5.3) -- **recommended**. Install it with `opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git#0.1.0` (the version this rocq-mcp is tested with), in the same opam switch as `rocq c` (so both use the same Rocq). Powers the interactive tools (`rocq_query`, `rocq_assumptions`, `rocq_start`, `rocq_check`, `rocq_step_multi`, `rocq_toc`) and the proof-state enrichment / multi-error walker on `rocq_compile_file`. Without `pyrocq` you fall back to `rocq c`-only operation: `rocq_compile`, `rocq_compile_file` (first error only, no goals), `rocq_verify`, `rocq_diag` — a substantial reduction in what an agent can do.

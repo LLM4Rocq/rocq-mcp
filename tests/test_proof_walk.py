@@ -276,8 +276,9 @@ class TestBounds:
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         assert errs[0].proof_name == "t1"
-        # The walker resumed at chunk 2's start and ran it without error.
-        assert pyrocq.resume_calls and pyrocq.resume_calls[0][1] == 2
+        # The walker resumed at the end of chunk 1 (line 1), i.e. before
+        # chunk 2, and ran chunk 2 without error.
+        assert pyrocq.resume_calls and pyrocq.resume_calls[0][1] == 1
 
 
 # ---------------------------------------------------------------------------

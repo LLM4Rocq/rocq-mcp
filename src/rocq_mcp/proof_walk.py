@@ -347,10 +347,17 @@ def collect_file_errors(
                 break
             if idx + 1 >= len(chunks):
                 break
-            resume_line = chunks[idx + 1].start_line
+            # Resume from the document's state at the end of the failed
+            # chunk: get_state_at_pos returns the state after the last
+            # sentence starting at or before the position.  (Asking for the
+            # start of the next chunk would return the state *after* its
+            # first sentence, e.g. its ``Lemma`` statement, when the chunks
+            # are not separated by a blank line.)
+            end = chunk.end_line
+            end_char = len(lines[end]) if end < len(lines) else 0
             try:
                 state = pyrocq.get_state_at_pos(
-                    file, resume_line, 0, timeout=_doc_budget()
+                    file, end, end_char, timeout=_doc_budget()
                 )
             except Exception:
                 break

@@ -175,3 +175,35 @@ class TestNotFoundEnrichmentRealPyrocq:
             assert len(not_found) >= 1
         finally:
             _invalidate_pyrocq(ls)
+
+
+# ---------------------------------------------------------------------------
+# Multi-error walker against a real pyrocq-server
+# ---------------------------------------------------------------------------
+
+
+def test_resume_does_not_reopen_the_next_statement(tmp_path) -> None:
+    """Lemmas not separated by blank lines: after a1 fails, the walker must
+    resume before a2's statement, not after it (which would run a2 nested in
+    an open proof and make the later Module fail spuriously)."""
+    from pyrocq import Pyrocq
+
+    from rocq_mcp.proof_walk import collect_file_errors
+
+    source = (
+        "Lemma a1 : 1 = 2.\n"
+        "Proof. reflexivity. Qed.\n"
+        "Lemma a2 : 1 = 1.\n"
+        "Proof. reflexivity. Qed.\n"
+        "Module M.\n"
+        "Definition x := 1.\n"
+        "End M.\n"
+        "Lemma a3 : 2 = 2.\n"
+        "Proof. reflexivity. Qed.\n"
+    )
+    f = tmp_path / "walk.v"
+    f.write_text(source)
+    with Pyrocq(workspace=str(tmp_path)) as client:
+        errs = collect_file_errors(str(f), source, client)
+    assert errs is not None
+    assert [e.proof_name for e in errs] == ["a1"]

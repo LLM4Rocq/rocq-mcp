@@ -33,8 +33,10 @@ from typing import Any, Literal, NamedTuple
 
 try:
     from pyrocq import RocqError as _RocqError
+    from pyrocq import THEOREM_NOT_FOUND as _THEOREM_NOT_FOUND
 except ImportError:  # pragma: no cover - pyrocq optional
     _RocqError = None  # type: ignore[assignment, misc]
+    _THEOREM_NOT_FOUND = -32006
 
 from rocq_mcp.verify import _check_forbidden_commands
 
@@ -1334,12 +1336,19 @@ def _build_theorem_start_result(
     try:
         state = pyrocq.start(resolved_file, theorem)
     except Exception as e:
-        # Best-effort enrichment: when pyrocq rejects ``theorem`` (typically
-        # because no such name exists in *file*), attach the file's symbol
+        # Best-effort enrichment: when pyrocq reports that ``theorem`` does
+        # not exist in *file* (THEOREM_NOT_FOUND), attach the file's symbol
         # list so the agent can fuzzy-match without a separate tool call.
-        # If pyrocq died, re-raise so ``_run_with_pyrocq`` reports
-        # ``pyrocq_restarted=True`` to the client.
-        if _RocqError is not None and isinstance(e, _RocqError):
+        # Any other error (a Rocq error while processing the file, a client
+        # timeout, a dead pyrocq-server, ...) is re-raised so
+        # ``_run_with_pyrocq`` classifies it like on the by-position and
+        # preamble paths, keeping the real message (and reporting
+        # ``pyrocq_restarted=True`` when pyrocq died).
+        if (
+            _RocqError is not None
+            and isinstance(e, _RocqError)
+            and e.code == _THEOREM_NOT_FOUND
+        ):
             if not _server._pyrocq_alive(lifespan_state.get("pyrocq_client")):
                 raise
             try:

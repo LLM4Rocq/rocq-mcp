@@ -785,18 +785,21 @@ def _make_toc_elem(name: str, detail: str = "Theorem", line: int = 0):
     )
 
 
-def _make_failing_pyrocq(toc_return):
+def _make_failing_pyrocq(toc_return, code=None, message="Theorem not found: x"):
     """Build a MagicMock pyrocq whose ``start`` raises ``RocqError`` and
-    whose ``toc`` returns *toc_return*.
+    whose ``toc`` returns *toc_return*.  *code* defaults to
+    ``THEOREM_NOT_FOUND``.
     """
     from unittest.mock import MagicMock
-    from pyrocq import RocqError
+    from pyrocq import THEOREM_NOT_FOUND, RocqError
 
     mock_pyrocq = MagicMock()
     mock_pyrocq.process = MagicMock()
     mock_pyrocq.process.poll.return_value = None
     mock_pyrocq._own_pgrp = False
-    mock_pyrocq.start.side_effect = RocqError(1, "Reference not found.")
+    mock_pyrocq.start.side_effect = RocqError(
+        THEOREM_NOT_FOUND if code is None else code, message
+    )
     mock_pyrocq.toc.return_value = toc_return
     return mock_pyrocq
 
@@ -1000,6 +1003,42 @@ class TestStartNotFoundAvailableInFile(_MockPetBase):
 
         assert result["success"] is False
         assert result["reason"] == "not_found"
+
+    @pytest.mark.asyncio
+    async def test_other_rocq_error_is_not_not_found(self, failing_pyrocq_workspace):
+        """Only THEOREM_NOT_FOUND maps to ``not_found``; any other RocqError
+        (e.g. a Rocq error while processing the file) keeps its real message
+        and gets ``_run_with_pyrocq``'s classification, without the symbol
+        list."""
+        from unittest.mock import patch
+
+        from pyrocq import ROCQ_ERROR
+
+        import rocq_mcp.server
+        import rocq_mcp.interactive as _interactive
+
+        ws, _ = failing_pyrocq_workspace
+        mock_pyrocq = _make_failing_pyrocq(
+            [("main", [_make_toc_elem("a")])],
+            code=ROCQ_ERROR,
+            message="The term true has type bool.",
+        )
+        state = self._lifespan_state(mock_pyrocq)
+
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
+            result = await _interactive.run_start(
+                file="test.v",
+                theorem="t",
+                workspace=str(ws),
+                lifespan_state=state,
+            )
+
+        assert result["success"] is False
+        assert result["reason"] == "crashed"
+        assert result["error"] == "The term true has type bool."
+        assert "available_in_file" not in result
+        assert "pyrocq_restarted" not in result
+        mock_pyrocq.toc.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_toc_cache_hit_avoids_re_call(self, failing_pyrocq_workspace):

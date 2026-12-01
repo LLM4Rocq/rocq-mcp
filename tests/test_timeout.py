@@ -238,3 +238,33 @@ class TestPyrocqTimeoutPath:
         assert res["reason"] == "timeout"
         assert "waited 1." in res["error"]
         assert "another pyrocq call" in res["error"]
+
+    @pytest.mark.asyncio
+    async def test_memory_limit_is_not_a_timeout(self, ls):
+        from pyrocq import RocqError
+
+        partial = {}
+
+        def fn(p):
+            partial["commands_run"] = 1
+            raise RocqError(_server._PYROCQ_MEMORY_LIMIT, "Out of memory.")
+
+        res = await _run_with_pyrocq(
+            fn, ls, "rocq_check", timeout=5.0, partial_state=partial
+        )
+        assert res["success"] is False
+        assert res["reason"] == "memory_exhausted"
+        assert "PYROCQ_MEMORY_MB" in res["error"]
+        assert "not a timeout" in res["error"]
+        assert res["commands_run"] == 1
+        # pyrocq-server is kept.
+        assert "pyrocq_restarted" not in res
+        assert ls["pyrocq_client"] is not None
+        assert ls["recent_errors"][-1]["reason"] == "memory_exhausted"
+
+    def test_memory_limit_code_matches_pyrocq(self):
+        import pyrocq
+
+        if not hasattr(pyrocq, "MEMORY_LIMIT"):
+            pytest.skip("pinned pyrocq predates MEMORY_LIMIT")
+        assert _server._PYROCQ_MEMORY_LIMIT == pyrocq.MEMORY_LIMIT

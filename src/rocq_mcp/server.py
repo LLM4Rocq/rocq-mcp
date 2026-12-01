@@ -165,6 +165,12 @@ ROCQ_MAX_PYROCQ_RSS_MB: int = int(
 _MEMORY_WATCHDOG_INTERVAL: float = 0.5
 _RECENT_ERRORS_MAX: int = 20
 
+# pyrocq's error code for a request whose sentence exceeded pyrocq-server's
+# own memory limit (PYROCQ_MEMORY_MB); the server stops the sentence and
+# stays up.  Equals ``pyrocq.MEMORY_LIMIT``, which the pinned pyrocq does
+# not define yet: import it instead once the pin is bumped.
+_PYROCQ_MEMORY_LIMIT: int = -32007
+
 # Multi-error walker tunables for ``rocq_compile_file``.  When CAP is 0
 # the feature is disabled and no ``errors`` field is added to the
 # response.  TIMEOUT is the per-``pyrocq.run`` budget inside the walker.
@@ -1834,6 +1840,25 @@ async def _run_with_pyrocq(
                     error=(
                         f"{e.message}{_wait_note()} Retry with "
                         f"`{tool}(..., timeout=<seconds>)` for a larger budget."
+                    ),
+                    on_timeout=on_timeout,
+                    partial_state=partial_state,
+                    auto_record=auto_record,
+                )
+            if e.code == _PYROCQ_MEMORY_LIMIT:
+                # pyrocq-server stopped the sentence at its own memory limit
+                # and is still healthy: no restart, every state is kept.
+                return await _handle_pyrocq_failure(
+                    lifespan_state,
+                    tool,
+                    reason="memory_exhausted",
+                    error=(
+                        f"{tool}: the sentence exceeded pyrocq-server's memory "
+                        f"limit (PYROCQ_MEMORY_MB) and was stopped; this is not "
+                        f"a timeout, a larger timeout will not help. "
+                        f"pyrocq-server is still running and every state is "
+                        f"kept. Use a smaller term, avoid vm_compute on large "
+                        f"inputs, or split the work. ({e.message})"
                     ),
                     on_timeout=on_timeout,
                     partial_state=partial_state,

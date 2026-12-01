@@ -349,25 +349,67 @@ def _attach_diagnostic_hint(result_dict: dict[str, Any], error_text: str) -> Non
         result_dict.pop("hint", None)
 
 
+def _byte_col_to_char(line_text: str | None, byte_col: int) -> int:
+    """Convert a UTF-8 byte column on *line_text* to a code-point column.
+
+    rocq c reports ``characters S-E`` as **byte** offsets into the line,
+    whereas pyrocq and every agent-facing position use Unicode code
+    points.  The two differ as soon as the line holds non-ASCII text
+    (``ℕ``, ``→``, ...).  A byte column falling inside a multi-byte
+    character rounds down to that character; a column past the end of
+    the line is extended by the overflow (rocq c's end offset may point
+    one past the newline).  When the line is unknown the column is
+    returned unchanged.
+    """
+    if line_text is None or byte_col <= 0:
+        return byte_col
+    encoded = line_text.encode("utf-8")
+    if byte_col >= len(encoded):
+        return len(line_text) + (byte_col - len(encoded))
+    return len(encoded[:byte_col].decode("utf-8", errors="ignore"))
+
+
+def _byte_offset_to_char(source: str, byte_offset: int) -> int:
+    """Convert a UTF-8 byte offset into *source* to a code-point offset."""
+    if byte_offset <= 0:
+        return byte_offset
+    encoded = source.encode("utf-8")
+    if byte_offset >= len(encoded):
+        return len(source) + (byte_offset - len(encoded))
+    return len(encoded[:byte_offset].decode("utf-8", errors="ignore"))
+
+
+def _source_line(source_lines: list[str], line_1based: int) -> str | None:
+    """Return the 1-based *line_1based* of *source_lines*, or None."""
+    idx = line_1based - 1
+    return source_lines[idx] if 0 <= idx < len(source_lines) else None
+
+
 def _parse_compiler_error_positions(
     stderr: str,
+    source: str | None = None,
     *,
     include_warnings: bool = True,
 ) -> list[dict[str, Any]]:
     """Parse rocq c stderr into structured error positions.
 
-    rocq c uses 1-based lines, 0-based characters.
-    Returns 0-based line numbers (for pyrocq compatibility).
+    rocq c uses 1-based lines and 0-based **byte** columns.  Returns
+    0-based line numbers and code-point columns (the convention of
+    pyrocq and of ``rocq_start``); the byte -> code-point conversion
+    uses the line's text from *source*, and is skipped when *source* is
+    None.
 
     The regex matches both ``Error:`` and ``Warning:`` diagnostics; when
     ``include_warnings=False``, ``Warning:`` entries are filtered out so
     callers don't surface warning bodies via this structured channel.
     """
+    source_lines = source.splitlines() if source is not None else []
     positions = []
     for m in _COMPILER_POS_RE.finditer(stderr):
         line_1based = int(m.group(1))
-        char_start = int(m.group(2))
-        char_end = int(m.group(3))
+        line_text = _source_line(source_lines, line_1based)
+        char_start = _byte_col_to_char(line_text, int(m.group(2)))
+        char_end = _byte_col_to_char(line_text, int(m.group(3)))
         message = m.group(4).strip()
         if not include_warnings and message.startswith("Warning:"):
             continue
@@ -464,12 +506,15 @@ def _format_error(
     parsed = []
     for m in diagnostics:
         kind_m = _KIND_RE.match(m.group(6).strip())
+        line_1 = int(m.group(3))
+        # rocq c columns are bytes; render code points (see _byte_col_to_char).
+        line_text = _source_line(proof_lines, line_1)
         parsed.append(
             {
                 "kind": kind_m.group(1) if kind_m else "Error",
-                "line": int(m.group(3)),
-                "char_start": int(m.group(4)),
-                "char_end": int(m.group(5)),
+                "line": line_1,
+                "char_start": _byte_col_to_char(line_text, int(m.group(4))),
+                "char_end": _byte_col_to_char(line_text, int(m.group(5))),
                 "body": m.group(6).strip(),
             }
         )
@@ -591,6 +636,9 @@ def _parse_timing_lines(text: str, source: str) -> list[dict[str, Any]]:
             duration = float(m.group(4))
         except (TypeError, ValueError):
             continue
+        # rocq c's Chars offsets are bytes into the file; report code points.
+        start = _byte_offset_to_char(source, start)
+        end = _byte_offset_to_char(source, end)
         entries.append(
             {
                 "line": _char_offset_to_line(source, start),
@@ -776,7 +824,7 @@ def _build_compile_result(
         return fallback_result
 
     positions = _parse_compiler_error_positions(
-        stderr_for_format, include_warnings=include_warnings
+        stderr_for_format, source, include_warnings=include_warnings
     )
     result_dict: dict[str, Any] = {
         "success": False,

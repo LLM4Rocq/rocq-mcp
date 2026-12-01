@@ -414,6 +414,44 @@ class TestCompileErrorStateWorkflow:
         # rocq_check should advance to a fresh state after the recovery.
         assert check_result["state_id"] != state_id
 
+    async def test_non_ascii_line_uses_code_point_columns(
+        self, lifespan_state, workspace
+    ):
+        """rocq c byte columns are converted to code points.
+
+        On a line holding multi-byte characters the byte column of the
+        error lies past the failing sentence (here: past the end of the
+        line); fed unconverted to pyrocq it captured the state after
+        ``Qed.`` (``outside_proof``).  ``error_positions`` must carry the
+        code-point column, and the captured state must be the open goal.
+        """
+        from rocq_mcp.server import rocq_compile
+
+        error_line = '  idtac "ℕ ℤ ℕ ℤ ℕ ℤ". exact 0.'
+        source = "Theorem bad : True.\nProof.\n" + error_line + "\nQed.\n"
+        ctx = _MockContext(lifespan_state)
+
+        result = await rocq_compile(source=source, workspace=str(workspace), ctx=ctx)
+
+        assert result["success"] is False
+        primary = next(
+            p for p in result["error_positions"] if p["message"].startswith("Error:")
+        )
+        assert primary["line"] == 2
+        # The error is on the term ``0`` of ``exact 0.``.
+        zero_col = error_line.rindex("0")
+        assert primary["character"] == zero_col
+        assert primary["end_character"] == zero_col + 1
+        assert result["state_capture_status"] == "ok"
+        assert "|-True" in result["goals"]
+        assert result["theorem"] == f"@pos(2,{primary['character']})"
+        # The caret in the rendered error sits under that ``0``.
+        caret_line = next(
+            l for l in result["error"].splitlines() if l.strip().startswith("^")
+        )
+        src_line = next(l for l in result["error"].splitlines() if "idtac" in l)
+        assert src_line[caret_line.index("^") :] == "0."
+
     async def test_outside_proof_status_for_bad_definition(
         self, lifespan_state, workspace
     ):

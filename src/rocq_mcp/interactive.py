@@ -417,8 +417,7 @@ def _state_get_or_error(state_id: int) -> tuple[_StateEntry | None, str | None]:
         return None, (
             f"State {state_id} expired: it aged out of the LRU table (no calls "
             f"to from_state={state_id} while many other states were active), or "
-            f"pyrocq was restarted (auto-recovery from a timeout or crash, a "
-            f"dependency .vo rebuilt by a compile through this server, or a "
+            f"pyrocq was restarted (auto-recovery from a timeout or crash, or a "
             f"peer caller's force_restart=True).  Call rocq_start to begin a "
             f"fresh session — you do not need force_restart=True unless this "
             f"expiry repeats."

@@ -725,10 +725,10 @@ class TestSharedDefsVerifyWorkflow:
     not (COMPILER_AVAILABLE and PYROCQ_AVAILABLE),
     reason="rocq c and pyrocq required",
 )
-class TestVoRebuildRestartsPyrocq:
-    """A compile that rebuilds a dependency .vo makes the next pyrocq call
-    restart pyrocq-server, so an unchanged file is not served from the
-    server's text-keyed document cache (built against the old library)."""
+class TestVoRebuild:
+    """A compile that rebuilds a dependency .vo: pyrocq-server notices it
+    and rechecks the unchanged file that loaded it (no restart), while a
+    state created before the rebuild stays usable with a stale_warning."""
 
     @pytest.fixture
     def lifespan_state(self):
@@ -775,23 +775,20 @@ class TestVoRebuildRestartsPyrocq:
         # Rebuild Dep.vo with a different value; Main.v is unchanged.
         (tmp_path / "Dep.v").write_text("Definition v := 2.\n")
         await compile_dep()
-        # The compile itself does not touch pyrocq-server.
-        assert lifespan_state["total_spawns"] == spawns
-        assert lifespan_state["pyrocq_client"] is not None
 
         start2, res = await check_reflexivity()
-        assert start2["pyrocq_restarted"] is True
-        assert "rebuilt" in start2["pyrocq_restart_reason"]
-        assert lifespan_state["total_spawns"] == spawns + 1
+        assert not start2.get("pyrocq_restarted")
+        assert lifespan_state["total_spawns"] == spawns
         # The new library is loaded: v = 1 no longer holds.
         assert res["success"] is False
         assert res["reason"] == "tactic_failed"
-        # States from before the restart are gone.
+        # The state from before the rebuild still works (old library) and
+        # is flagged as stale.
         old = await rocq_check(
             body="reflexivity.", from_state=start1["state_id"], ctx=ctx
         )
-        assert old["success"] is False
-        assert "expired" in old["error"]
+        assert old["success"] is True
+        assert "stale_warning" in old
 
 
 @pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")

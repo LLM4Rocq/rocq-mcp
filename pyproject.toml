@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastmcp>=3.1.0",
     "psutil>=5.9",
-    "pyrocq @ git+https://github.com/LLM4Rocq/pyrocq@a4f14c707fcc043a02b8882e3c9680f8f66c354a",
+    "pyrocq @ git+https://github.com/LLM4Rocq/pyrocq@ec49478df51eb9cd7eaaff5ec4f939c38d4623b1",
 ]
 
 [project.optional-dependencies]

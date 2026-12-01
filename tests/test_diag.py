@@ -290,6 +290,42 @@ class TestRestartCounters:
         assert ls["total_spawns"] == 3
         assert _server._build_diag_snapshot(ls)["pyrocq"]["restarts"] == 2
 
+    def test_dead_pyrocq_respawn_resends_workspace(self, monkeypatch, tmp_path):
+        """When ``_ensure_pyrocq`` replaces a pyrocq that died between calls,
+        it forgets the remembered workspace (so ``_set_workspace_if_needed``
+        re-sends it to the new server) and bumps the generation."""
+        import pyrocq
+
+        ls = _fresh_lifespan_state()
+        spawned: list[MagicMock] = []
+
+        def _spawn(*a, **kw):
+            m = _mock_pyrocq(pid=100 + len(spawned))
+            spawned.append(m)
+            return m
+
+        monkeypatch.setattr(pyrocq, "Pyrocq", _spawn)
+        monkeypatch.setattr(_server, "_kill_pyrocq", lambda p: None)
+        monkeypatch.setattr(_server, "_pyrocq_invalidation_hooks", [])
+        monkeypatch.setattr(_server, "_parse_project_flags", lambda ws: None)
+
+        first = _server._ensure_pyrocq(ls)
+        _server._set_workspace_if_needed(first, str(tmp_path), ls)
+        first.set_workspace.assert_called_once()
+        assert ls["current_workspace"] == str(tmp_path.resolve())
+        generation = ls["pyrocq_generation"]
+
+        first.process.poll.return_value = 1  # pyrocq-server crashed
+        second = _server._ensure_pyrocq(ls)
+        assert second is not first
+        assert ls["current_workspace"] is None
+        assert ls["pyrocq_generation"] == generation + 1
+
+        _server._set_workspace_if_needed(second, str(tmp_path), ls)
+        second.set_workspace.assert_called_once_with(
+            debug=False, dir=str(tmp_path.resolve())
+        )
+
     def test_pyrocq_generation_bumps_on_invalidate(self):
         ls = _fresh_lifespan_state()
         assert ls["pyrocq_generation"] == 0

@@ -1073,9 +1073,11 @@ def _ensure_pyrocq(lifespan_state: dict[str, Any]) -> Any:
     pyrocq = lifespan_state.get("pyrocq_client")
     if pyrocq is None or not _pyrocq_alive(pyrocq):
         if pyrocq is not None:
-            _kill_pyrocq(pyrocq)  # Full cleanup: kill + wait + close FDs
-            for hook in _pyrocq_invalidation_hooks:
-                hook()
+            # The process died since the last call: same cleanup as an
+            # explicit restart (kill + wait + close FDs, forget the
+            # workspace so _set_workspace_if_needed re-sends it to the new
+            # server, bump the generation, run the invalidation hooks).
+            _invalidate_pyrocq(lifespan_state)
         pyrocq = Pyrocq()
         pyrocq.connect()
         # Attempt process group setup for clean kill.

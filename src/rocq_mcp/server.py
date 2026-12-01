@@ -2981,6 +2981,10 @@ async def rocq_switch(name: str = "", ctx: Context = None) -> dict[str, Any]:
     - For a stable per-deployment switch, prefer pinning it at launch in the
       MCP client config (e.g. ``opam exec --switch=<name> -- ...`` as the
       server ``command``) rather than switching at runtime.
+    - **``PYROCQ_SERVER`` is not switched.** When it is set, the
+      ``pyrocq-server`` binary it names keeps being used after the switch
+      (it is built against one Rocq); the result's ``warnings`` then says
+      so.
 
     Args:
         name: The opam switch to activate (e.g. ``"rocq9"``). Must be an
@@ -3078,6 +3082,15 @@ async def rocq_switch(name: str = "", ctx: Context = None) -> dict[str, Any]:
         )
 
     snapshot = await asyncio.to_thread(build_health_snapshot, lifespan_state)
+    pyrocq_server_override = os.environ.get("PYROCQ_SERVER")
+    if pyrocq_server_override:
+        snapshot.setdefault("warnings", []).append(
+            f"PYROCQ_SERVER is set, so pyrocq-server is still "
+            f"{pyrocq_server_override!r} after the switch, not the new "
+            f"switch's pyrocq-server; it must be built against the new "
+            f"switch's Rocq, otherwise unset PYROCQ_SERVER in the server's "
+            f"launch environment (or point it at a matching build)."
+        )
     snapshot["switched"] = True
     snapshot["previous_switch"] = previous
     snapshot["note"] = (

@@ -538,3 +538,35 @@ def test_build_health_snapshot_pyrocq_missing_warns(monkeypatch):
     snap = build_health_snapshot({"pyrocq_client": None})
     assert snap["toolchain"]["pyrocq"]["pyrocq_importable"] is False
     assert any("pyrocq" in w for w in snap["warnings"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", ["/opt/pyrocq/main.exe", None])
+async def test_rocq_switch_warns_when_pyrocq_server_is_pinned(
+    monkeypatch, _restore_environ, override
+):
+    # PYROCQ_SERVER is not part of the switch environment, so the binary it
+    # names survives the switch: the result must say so (and only then).
+    if override is None:
+        os.environ.pop("PYROCQ_SERVER", None)
+    else:
+        os.environ["PYROCQ_SERVER"] = override
+    new_env = {
+        "PATH": "/h/.opam/target/bin:/usr/bin",
+        "OPAMSWITCH": "target",
+        "OPAM_SWITCH_PREFIX": "/h/.opam/target",
+    }
+    monkeypatch.setattr(_server, "compute_switch_env", lambda n: (new_env, None))
+    monkeypatch.setattr(health, "_resolve_binary", lambda n: f"/h/.opam/target/bin/{n}")
+    monkeypatch.setattr(health, "_binary_version", lambda p, a: "v")
+
+    ctx = _MockContext(make_lifespan_state(full=True))
+    r = await rocq_switch(name="target", ctx=ctx)
+
+    assert r["success"] is True
+    pinned = [w for w in r["warnings"] if "PYROCQ_SERVER" in w]
+    if override is None:
+        assert pinned == []
+    else:
+        assert len(pinned) == 1
+        assert override in pinned[0]

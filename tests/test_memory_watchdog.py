@@ -306,7 +306,7 @@ class TestExistingPathsUnaffected:
         assert "timed out" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_petanque_error_path_unaffected(self, monkeypatch):
+    async def test_rocq_error_path_unaffected(self, monkeypatch):
         """RocqError still produces a crashed response, not memory_exhausted."""
         try:
             from pyrocq import RocqError

@@ -278,7 +278,6 @@ class TestStalenessInRunCheck:
         mock_module = SimpleNamespace(
             RocqError=type("RocqError", (Exception,), {"message": ""}),
             Pyrocq=MagicMock,
-            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
         sys.modules["pyrocq"] = mock_module
         yield

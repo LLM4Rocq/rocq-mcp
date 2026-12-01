@@ -67,7 +67,6 @@ def _ensure_pyrocq_importable():
     mock_module = SimpleNamespace(
         RocqError=type("RocqError", (Exception,), {"message": ""}),
         Pyrocq=MagicMock,
-        PyrocqMode=SimpleNamespace(STDIO="stdio"),
     )
     sys.modules["pyrocq"] = mock_module
     return lambda: sys.modules.pop("pyrocq", None)
@@ -390,7 +389,7 @@ class TestStepMultiReal:
         assert result["success"] is False
         assert result.get("pyrocq_restarted") is True
 
-    def test_petanque_error_with_dead_pyrocq_returns_pyrocq_restarted(self):
+    def test_rocq_error_with_dead_pyrocq_returns_pyrocq_restarted(self):
         """run_step_multi returns pyrocq_restarted=True when RocqError + dead pyrocq.
 
         When _ensure_pyrocq raises RocqError and the pyrocq process has exited
@@ -439,7 +438,7 @@ class TestStepMultiReal:
         assert result.get("pyrocq_restarted") is True
         assert "died" in result["error"].lower()
 
-    def test_petanque_error_with_alive_pyrocq_returns_error(self):
+    def test_rocq_error_with_alive_pyrocq_returns_error(self):
         """run_step_multi returns plain error when RocqError + alive pyrocq.
 
         When _ensure_pyrocq raises RocqError but the pyrocq process is still
@@ -892,11 +891,11 @@ class TestStepMultiTimeoutBudget:
 
 
 # ---------------------------------------------------------------------------
-# TestStepMultiDeadPetDetection: dead pyrocq inside tactic loop (TL-1)
+# TestStepMultiDeadPyrocqDetection: dead pyrocq inside tactic loop (TL-1)
 # ---------------------------------------------------------------------------
 
 
-class TestStepMultiDeadPetDetection:
+class TestStepMultiDeadPyrocqDetection:
     """Test that run_step_multi detects dead pyrocq inside the tactic loop."""
 
     @pytest.fixture(autouse=True)

@@ -5,16 +5,16 @@ TestParseCompilerErrorPositions: structured error position parsing
 TestValidateWorkspace: workspace containment + existence checks
 TestParseProjectFlags: _RocqProject / _CoqProject parsing
 TestParseDuneFlags: dune project detection via dune coq top
-TestForceReleasePetLock: _force_release_pyrocq_lock deadlock recovery
+TestForceReleasePyrocqLock: _force_release_pyrocq_lock deadlock recovery
 TestReconstructTacticPath: state table chain walk + completeness flag
 TestFormatGoals: goal formatting, truncation by count and length
 TestRunCheckBodySizeLimit: run_check body size rejection
 TestStateTableEviction: eviction logic + expired/nonexistent error messages
-TestPetInvalidationHooks: invalidation hooks clear state table + import cache
+TestPyrocqInvalidationHooks: invalidation hooks clear state table + import cache
 TestRunCheckBodyWithinLimit: run_check body within size limit passes check
-TestKillPet: _kill_pyrocq process termination (signals, escalation, FD cleanup)
-TestEnsurePetHooks: _ensure_pyrocq invalidation hooks on dead pyrocq detection
-TestRunWithPetExceptionHandling: _run_with_pyrocq RocqError/BrokenPipe/FileNotFound paths
+TestKillPyrocq: _kill_pyrocq process termination (signals, escalation, FD cleanup)
+TestEnsurePyrocqHooks: _ensure_pyrocq invalidation hooks on dead pyrocq detection
+TestRunWithPyrocqExceptionHandling: _run_with_pyrocq exception paths
 TestFormatGoalsDefField: _format_goals hypothesis def_ field rendering
 """
 
@@ -577,7 +577,7 @@ class TestParseDuneFlags:
             mock_run.return_value = mock.Mock(returncode=0, stdout=fake_output)
             flags = _parse_dune_flags(tmp_path)
         assert flags == ["-R", "_build/default/mylib", "mylib", "-Q", ".", "Test"]
-        # Verify _RocqProject was written for coq-lsp.
+        # Verify _RocqProject was written for pyrocq-server.
         proj = tmp_path / "_RocqProject"
         assert proj.is_file()
         content = proj.read_text()
@@ -1478,7 +1478,7 @@ class TestWorkspaceWarning:
 # =========================================================================
 
 
-class TestForceReleasePetLock:
+class TestForceReleasePyrocqLock:
     """Tests for _force_release_pyrocq_lock deadlock recovery."""
 
     @pytest.fixture(autouse=True)
@@ -2043,11 +2043,11 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
         # Pyrocq stub records call ordering.
         order: list[str] = []
 
-        class _MockPet:
+        class _MockPyrocq:
             def set_workspace(self, debug=False, dir=None):
                 order.append("set_workspace")
                 # By the time pyrocq.set_workspace runs, _RocqProject must
-                # already be on disk so coq-lsp picks it up.
+                # already be on disk so pyrocq-server picks it up.
                 assert (tmp_path / "_RocqProject").is_file()
 
         with mock.patch("rocq_mcp.server.subprocess.run") as mock_run:
@@ -2055,7 +2055,7 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
                 returncode=0, stdout="-Q _build/default/only only"
             )
             state: dict = {}
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
         assert order == ["set_workspace"]
         assert (tmp_path / "_RocqProject").is_file()
 
@@ -2069,7 +2069,7 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
         (tmp_path / "x.v").write_text("")
         calls: list = []
 
-        class _MockPet:
+        class _MockPyrocq:
             def set_workspace(self, debug=False, dir=None):
                 calls.append(dir)
 
@@ -2078,8 +2078,8 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
                 returncode=0, stdout="-Q _build/default/only only"
             )
             state: dict = {}
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
-            _set_workspace_if_needed(_MockPet(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
+            _set_workspace_if_needed(_MockPyrocq(), str(tmp_path), state)
         # Second call short-circuits via the current_workspace cache.
         assert len(calls) == 1
 
@@ -2089,7 +2089,7 @@ class TestSetWorkspaceIfNeededDuneSideEffect:
 # =========================================================================
 
 
-class TestPetInvalidationHooks:
+class TestPyrocqInvalidationHooks:
     """Test that pyrocq invalidation hooks clear state table and import cache."""
 
     @pytest.fixture(autouse=True)
@@ -2275,7 +2275,7 @@ class TestRunCheckBodyWithinLimit:
 # =========================================================================
 
 
-class TestKillPet:
+class TestKillPyrocq:
     """Unit tests for _kill_pyrocq process termination."""
 
     def test_kill_pyrocq_none(self):
@@ -2288,10 +2288,10 @@ class TestKillPet:
         """_kill_pyrocq with pyrocq.process=None is a no-op."""
         from rocq_mcp.server import _kill_pyrocq
 
-        class FakePet:
+        class FakePyrocq:
             process = None
 
-        _kill_pyrocq(FakePet())  # Should not raise
+        _kill_pyrocq(FakePyrocq())  # Should not raise
 
     def test_kill_pyrocq_already_dead_skips_signals(self):
         """_kill_pyrocq skips signals if process already exited (PID reuse guard)."""
@@ -2387,7 +2387,7 @@ class TestKillPet:
 # =========================================================================
 
 
-class TestEnsurePetHooks:
+class TestEnsurePyrocqHooks:
     """Test that _ensure_pyrocq calls invalidation hooks when pyrocq is dead."""
 
     def test_hooks_called_on_dead_pyrocq_detection(self):
@@ -2416,7 +2416,6 @@ class TestEnsurePetHooks:
             mock_new_pyrocq.process = MagicMock()
             mock_new_pyrocq.process.pid = 99999
             mock_pyrocq.Pyrocq.return_value = mock_new_pyrocq
-            mock_pyrocq.PyrocqMode = MagicMock()
 
             with patch.dict("sys.modules", {"pyrocq": mock_pyrocq}):
                 server._ensure_pyrocq(lifespan_state)
@@ -2434,7 +2433,7 @@ class TestEnsurePetHooks:
 # =========================================================================
 
 
-class TestRunWithPetExceptionHandling:
+class TestRunWithPyrocqExceptionHandling:
     """Tests for _run_with_pyrocq exception handling paths."""
 
     @pytest.fixture(autouse=True)
@@ -2447,7 +2446,7 @@ class TestRunWithPetExceptionHandling:
         srv._pyrocq_semaphore = None
 
     @pytest.mark.asyncio
-    async def test_petanque_error_dead_pyrocq_returns_pyrocq_restarted(self):
+    async def test_rocq_error_dead_pyrocq_returns_pyrocq_restarted(self):
         """RocqError + dead pyrocq -> pyrocq_restarted: True."""
         from unittest.mock import MagicMock
 
@@ -2479,7 +2478,7 @@ class TestRunWithPetExceptionHandling:
         assert "Pyrocq process died" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_petanque_error_alive_pyrocq_returns_plain_error(self):
+    async def test_rocq_error_alive_pyrocq_returns_plain_error(self):
         """RocqError + alive pyrocq -> plain error without pyrocq_restarted."""
         from unittest.mock import MagicMock
 
@@ -2962,7 +2961,7 @@ class TestReadmeUsagePatterns:
 # ---------------------------------------------------------------------------
 
 
-class TestCheckPetAvailability:
+class TestCheckPyrocqAvailability:
     """Pure-function tests of the boot-time pyrocq-detection helper.
 
     The helper is invoked once at server module load and emits a
@@ -3011,7 +3010,7 @@ class TestCheckPetAvailability:
         assert "`pyrocq-server` is not on PATH" in msg
         # And does NOT claim the Python binding is unimportable (it imports
         # fine in this branch — the install prose may still mention the
-        # binding by name when describing the whole petanque install).
+        # binding by name when describing the whole pyrocq install).
         assert "the pyrocq Python binding is not importable" not in msg
 
     def test_both_missing_combined(self, monkeypatch):
@@ -3035,12 +3034,12 @@ class TestCheckPetAvailability:
         monkeypatch.setitem(sys.modules, "pyrocq", None)
         monkeypatch.setattr(_server.shutil, "which", lambda name: None)
         msg = _server._check_pyrocq_availability()
-        # Agent-actionable: petanque (pyrocq binary + pyrocq Python binding)
-        # ships with coq-lsp and both halves install together — but the
-        # exact install lane is environment-specific (opam, Nix, system
-        # packages, source build), so the message must NOT prescribe one
-        # lane or advertise a phantom `pip install rocq-mcp[interactive]`
-        # recipe (pip / uv cannot install petanque on their own).
+        # Agent-actionable: pyrocq has two halves (the `pyrocq-server`
+        # binary, built against the active Rocq, and the Python client) and
+        # the server's install lane is environment-specific (opam, source
+        # build, ...), so the message must NOT prescribe one lane or
+        # advertise a phantom `pip install rocq-mcp[interactive]` recipe
+        # (pip / uv cannot build `pyrocq-server`).
         assert "pyrocq" in msg
         assert "[interactive]" not in msg
         assert "pip install rocq-mcp" not in msg

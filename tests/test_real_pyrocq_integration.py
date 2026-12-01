@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not availab
 # ---------------------------------------------------------------------------
 
 
-class TestMemoryWatchdogRealPet:
+class TestMemoryWatchdogRealPyrocq:
     """Mock-only tests cover the cancellation logic; this test pins the
     end-to-end wiring against a real pyrocq subprocess.  We force a tiny
     RSS cap (1 MB) so any real pyrocq — even at startup — exceeds it and
@@ -78,7 +78,7 @@ class TestMemoryWatchdogRealPet:
 # ---------------------------------------------------------------------------
 
 
-class TestRocqDiagRealPet:
+class TestRocqDiagRealPyrocq:
     """rocq_diag must report real pyrocq pid / uptime / memory after a real
     call has spawned pyrocq.  Mock tests cover the snapshot-builder logic
     in isolation; this exercise pins the full read-side wiring."""
@@ -125,7 +125,7 @@ class TestRocqDiagRealPet:
 # ---------------------------------------------------------------------------
 
 
-class TestNotFoundEnrichmentRealPet:
+class TestNotFoundEnrichmentRealPyrocq:
     """A typo'd theorem name on rocq_assumptions must return:
 
     - ``reason == "not_found"`` (not the generic ``crashed``)

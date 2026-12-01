@@ -875,7 +875,7 @@ class TestQueryStepWorkflow:
 
         vfile = workspace / "respawn_test.v"
         # Define the looping tactic but use a non-diverging proof body.
-        # coq-lsp processes the full file during pyrocq.start(), so the file
+        # pyrocq-server processes the full file during pyrocq.start(), so the file
         # itself must not diverge. The loop is tested via run_check.
         vfile.write_text(
             "Ltac loop := idtac; loop.\n" "Theorem t : True. Proof. exact I. Qed.\n"

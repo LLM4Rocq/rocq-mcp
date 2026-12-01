@@ -1,6 +1,6 @@
 """Chunked pyrocq.run multi-error walker.
 
-Given a Rocq source file and an open pyrocq (pyrocq) client, walks the file
+Given a Rocq source file and an open pyrocq client, walks the file
 incrementally using ``pyrocq.get_root_state`` + chunked ``pyrocq.run``, attributing
 each error to its surrounding proof when possible.  The walk is fail-fast at
 the top level: it stops at the first inter-chunk / whole-file error (see
@@ -97,10 +97,10 @@ def _split_into_lines(source: str) -> list[str]:
 def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
     """Run ``pyrocq.toc(file)``, returning ``None`` on any expected failure.
 
-    The two failure modes observed in practice are :class:`RocqError`
-    (parse failures inside pyrocq-server) and :class:`TypeError` (raised by
-    pyrocq itself when the response cannot be unpacked into the typed
-    structure).
+    The two expected failure modes are :class:`RocqError` (an error
+    reported by pyrocq-server, e.g. a parse failure) and
+    :class:`ValueError` (raised by the pyrocq client when the response
+    does not decode into the typed ``toc`` structure).
     """
     try:
         from pyrocq import RocqError  # type: ignore[import-not-found]
@@ -109,9 +109,7 @@ def _safe_toc(pyrocq: Any, file: str) -> list[Any] | None:
 
     try:
         return pyrocq.toc(file)
-    except RocqError:
-        return None
-    except TypeError:
+    except (RocqError, ValueError):
         return None
 
 
@@ -309,17 +307,12 @@ def collect_file_errors(
         return None
 
     errors: list[ProofError] = []
-    # pyrocq expects ``int`` seconds for the timeout kwarg; coerce when the
-    # caller's float is >= 1 to avoid the binding's TypeError, otherwise pass
-    # the sub-second float verbatim (the binding tolerates floats < 1).
-    timeout_arg = int(per_call_timeout) if per_call_timeout >= 1 else per_call_timeout
-
     for idx, chunk in enumerate(chunks):
         body = _chunk_text(lines, chunk)
         if not body.strip():
             continue
         try:
-            state = pyrocq.run(state, body, timeout=timeout_arg)
+            state = pyrocq.run(state, body, timeout=per_call_timeout)
         except RocqError as e:
             code = getattr(e, "code", -32003)
             message = getattr(e, "message", "") or str(e)

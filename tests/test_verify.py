@@ -969,7 +969,7 @@ class TestBuildVerificationSource:
 
 
 class TestClassifyTocDetail:
-    """Test classification of coq-lsp toc detail strings."""
+    """Test classification of pyrocq toc detail strings."""
 
     def test_inductive(self):
         assert classify_toc_detail("Inductive") == DefCategory.SHARED_DEF

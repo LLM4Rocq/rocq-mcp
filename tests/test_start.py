@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import PYROCQ_AVAILABLE, _MockPetBase
+from tests.conftest import PYROCQ_AVAILABLE, _MockPyrocqBase
 
 pytestmark = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
@@ -199,7 +199,7 @@ class TestStartByPosition:
     ):
         """Pin the position semantics documented in ``rocq_start``.
 
-        Petanque's ``get_state_at_pos`` rounds the cursor *forward*
+        pyrocq's ``get_state_at_pos`` rounds the cursor *forward*
         through the sentence containing it.  This test probes every
         category of cursor placement against a known file and asserts
         which sentence has executed:
@@ -218,7 +218,7 @@ class TestStartByPosition:
         - After  ``reflexivity.``: ``proof_finished`` flips to True.
 
         Each of these is what the docstring promises will be reachable
-        from the corresponding cursor position; if petanque ever
+        from the corresponding cursor position; if pyrocq ever
         changes the rounding rule, this test will catch it before the
         docstring goes stale.
         """
@@ -386,7 +386,7 @@ class TestStartEdgeCases:
 # ---------------------------------------------------------------------------
 
 
-class TestStartProofFinished(_MockPetBase):
+class TestStartProofFinished(_MockPyrocqBase):
     """Test that rocq_start includes proof_finished in response.
 
     This is a mock-based test that does not require pyrocq, so we override
@@ -610,7 +610,7 @@ class TestStartProofFinished(_MockPetBase):
 # ---------------------------------------------------------------------------
 
 
-class TestForceRestart(_MockPetBase):
+class TestForceRestart(_MockPyrocqBase):
     """Test that force_restart=True kills PYROCQ and clears state before starting."""
 
     @pytest.mark.asyncio
@@ -816,7 +816,7 @@ def failing_pyrocq_workspace(tmp_path):
     return tmp_path, test_file
 
 
-class TestStartNotFoundAvailableInFile(_MockPetBase):
+class TestStartNotFoundAvailableInFile(_MockPyrocqBase):
     """rocq_start: when pyrocq.start raises (theorem not found), attach
     ``available_in_file`` populated from pyrocq.toc.
     """
@@ -1237,7 +1237,7 @@ class TestStartTimeoutForwarding:
     """Per-call ``timeout`` is plumbed from rocq_start to _run_with_pyrocq.
 
     Uses a mock-based test that doesn't require pyrocq so it runs in CI
-    without coq-lsp. Verifies the contract that callers can override
+    without pyrocq-server. Verifies the contract that callers can override
     the session-wide ROCQ_PYROCQ_TIMEOUT on a per-call basis.
     """
 

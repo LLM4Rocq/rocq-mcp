@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import _MockPetBase, make_lifespan_state
+from tests.conftest import _MockPyrocqBase, make_lifespan_state
 
 # ---------------------------------------------------------------------------
 # Unit tests for _truncate_result
@@ -89,7 +89,6 @@ class TestFeedbackCollection:
         mock_module = SimpleNamespace(
             RocqError=type("RocqError", (Exception,), {"message": ""}),
             Pyrocq=MagicMock,
-            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
         sys.modules["pyrocq"] = mock_module
         yield
@@ -470,8 +469,8 @@ class TestFeedbackCollection:
 class TestExtractFeedbackIncludeWarnings:
     """Test _extract_feedback honours include_warnings.
 
-    Levels follow the LSP Diagnostic Severity convention used by coq-lsp:
-    1 = Error, 2 = Warning, 3 = Information, 4 = Hint.
+    Levels are pyrocq feedback levels:
+    1 = Error, 2 = Warning, 3 = Notice, 4 = Info, 5 = Debug.
     """
 
     pytestmark = []
@@ -555,7 +554,6 @@ class TestStepMultiFeedback:
         mock_module = SimpleNamespace(
             RocqError=type("RocqError", (Exception,), {"message": ""}),
             Pyrocq=MagicMock,
-            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
         sys.modules["pyrocq"] = mock_module
         yield
@@ -682,7 +680,7 @@ class TestStepMultiFeedback:
 # ---------------------------------------------------------------------------
 
 
-class TestCheckIncludeWarnings(_MockPetBase):
+class TestCheckIncludeWarnings(_MockPyrocqBase):
     """run_check threads include_warnings into per-step feedback."""
 
     @pytest.mark.asyncio
@@ -761,7 +759,7 @@ class TestCheckIncludeWarnings(_MockPetBase):
         assert "error" in text
 
 
-class TestStepMultiIncludeWarnings(_MockPetBase):
+class TestStepMultiIncludeWarnings(_MockPyrocqBase):
     """run_step_multi threads include_warnings into per-tactic feedback."""
 
     @pytest.mark.asyncio
@@ -824,7 +822,7 @@ class TestStepMultiIncludeWarnings(_MockPetBase):
         assert "error" in fb
 
 
-class TestQueryIncludeWarnings(_MockPetBase):
+class TestQueryIncludeWarnings(_MockPyrocqBase):
     """run_query honours include_warnings on the feedback list."""
 
     def _setup_query_pyrocq(self, feedback_after_run):

@@ -103,7 +103,7 @@ _PYROCQ_NOT_INSTALLED_HINT = (
 
 
 def _check_pyrocq_availability() -> str | None:
-    """Return a warning message when pyrocq (pyrocq + ``pyrocq`` binary) is missing.
+    """Return a warning when pyrocq (Python client + ``pyrocq-server``) is missing.
 
     The interactive tools and the multi-error / state-capture enrichment on
     ``rocq_compile_file`` all route through pyrocq.  Falling back to compiler-only
@@ -2563,7 +2563,7 @@ async def rocq_start(
        ``interactive.py:_get_or_create_import_state``).
 
     **Position semantics (mode 2):** ``line`` and ``character`` are
-    0-indexed.  Petanque resolves the cursor to a sentence boundary by
+    0-indexed.  pyrocq resolves the cursor to a sentence boundary by
     *rounding forward* through the sentence that contains the cursor:
 
     - Cursor on any character of a sentence — its first letter, any
@@ -2934,8 +2934,9 @@ async def rocq_health(ctx: Context = None) -> dict[str, Any]:
       versions (``None`` when a binary is missing).
     - ``pyrocq``: ``{running, pid}`` — whether the pyrocq subprocess is currently
       live (not spawned by this call).
-    - ``warnings``: human-readable notes (missing ``rocq c`` / ``pyrocq`` /
-      pyrocq, or a switch that could not be identified).
+    - ``warnings``: human-readable notes (missing ``rocq c`` /
+      ``pyrocq-server`` / pyrocq client, or a switch that could not be
+      identified).
 
     To change switch, see ``rocq_switch`` — and note the caveats there:
     live ``state_id``s and previously-built ``.vo`` artifacts do not carry
@@ -2943,8 +2944,8 @@ async def rocq_health(ctx: Context = None) -> dict[str, Any]:
     """
     if ctx is None:
         return _no_ctx_fail("rocq_health")
-    # build_health_snapshot probes `rocq --print-version` / `pyrocq --version`
-    # via subprocess; run off the event-loop thread.
+    # build_health_snapshot probes `rocq --print-version` /
+    # `pyrocq-server --version` via subprocess; run off the event-loop thread.
     return await asyncio.to_thread(build_health_snapshot, ctx.lifespan_context)
 
 

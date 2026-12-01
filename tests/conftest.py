@@ -331,11 +331,11 @@ def patch_psutil_rss(monkeypatch, rss_mb: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _MockPetBase — shared mock-pyrocq plumbing for MCP-path tests
+# _MockPyrocqBase — shared mock-pyrocq plumbing for MCP-path tests
 # ---------------------------------------------------------------------------
 
 
-class _MockPetBase:
+class _MockPyrocqBase:
     """Base class for mock-pyrocq MCP-path tests.
 
     Mock at the ``pyrocq`` boundary (the pyrocq client) — the real
@@ -380,7 +380,6 @@ class _MockPetBase:
         mock_module = SimpleNamespace(
             RocqError=type("RocqError", (Exception,), {"message": ""}),
             Pyrocq=MagicMock,
-            PyrocqMode=SimpleNamespace(STDIO="stdio"),
         )
         sys.modules["pyrocq"] = mock_module
         yield

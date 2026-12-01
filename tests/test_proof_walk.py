@@ -1,6 +1,6 @@
 """Unit tests for :mod:`rocq_mcp.proof_walk`.
 
-All tests run against a mocked pyrocq client built from :class:`_MockPet`
+All tests run against a mocked pyrocq client built from :class:`_MockPyrocq`
 below; they do not require an active rocq opam switch.
 """
 
@@ -56,7 +56,7 @@ class _FakeRocqError(Exception):
 
 
 @pytest.fixture(autouse=True)
-def _patch_petanque_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def _patch_rocq_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``from pyrocq import RocqError`` yield our fake class.
 
     The walker imports ``RocqError`` lazily inside its functions, so
@@ -71,12 +71,12 @@ def _patch_petanque_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @dataclass
-class _MockPet:
+class _MockPyrocq:
     """Minimal stand-in for a pyrocq client.
 
     ``run_handler`` is invoked with ``(state, body, timeout)`` and returns
     either a new opaque state or raises ``_FakeRocqError`` to mimic
-    coq-lsp reporting an error in *body*.
+    pyrocq-server reporting an error in *body*.
     """
 
     toc_result: Any = None
@@ -117,14 +117,14 @@ class _MockPet:
 class TestFallbackPaths:
     def test_empty_source_returns_empty(self) -> None:
         """Empty source: walker has nothing to do, returns ``[]``."""
-        pyrocq = _MockPet(toc_result=[], run_handler=lambda s, b, t: s)
+        pyrocq = _MockPyrocq(toc_result=[], run_handler=lambda s, b, t: s)
         assert collect_file_errors("f.v", "", pyrocq) == []
         assert pyrocq.calls == []  # no chunks submitted (all whitespace)
 
-    def test_toc_petanque_error_falls_back_to_single_chunk(self) -> None:
+    def test_toc_rocq_error_falls_back_to_single_chunk(self) -> None:
         """When ``pyrocq.toc`` raises, the walker still runs the whole file."""
         source = "Definition x := 1.\n"
-        pyrocq = _MockPet(
+        pyrocq = _MockPyrocq(
             toc_raises=_FakeRocqError("parse error"),
             run_handler=lambda s, b, t: "after",
         )
@@ -133,11 +133,12 @@ class TestFallbackPaths:
         assert len(pyrocq.calls) == 1
         assert pyrocq.calls[0][1] == "Definition x := 1."
 
-    def test_toc_type_error_falls_back_to_single_chunk(self) -> None:
-        """``pyrocq.toc`` raising :class:`TypeError` should not bubble up."""
+    def test_toc_decode_error_falls_back_to_single_chunk(self) -> None:
+        """``pyrocq.toc`` raising :class:`ValueError` (a response that does
+        not decode) should not bubble up."""
         source = "Definition x := 1.\n"
-        pyrocq = _MockPet(
-            toc_raises=TypeError("cannot unpack"),
+        pyrocq = _MockPyrocq(
+            toc_raises=ValueError("incompatible JSON value"),
             run_handler=lambda s, b, t: "after",
         )
         errs = collect_file_errors("f.v", source, pyrocq)
@@ -146,7 +147,7 @@ class TestFallbackPaths:
 
     def test_root_state_failure_returns_none(self) -> None:
         """If even the root state cannot be obtained, return ``None``."""
-        pyrocq = _MockPet(
+        pyrocq = _MockPyrocq(
             toc_result=[],
             root_state=_FakeRocqError("init failed"),
             run_handler=lambda s, b, t: s,
@@ -182,7 +183,7 @@ class TestAttribution:
                 raise _FakeRocqError("Cannot solve goal False")
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         err = errs[0]
@@ -205,7 +206,7 @@ class TestAttribution:
         def handler(state: Any, body: str, t: Any) -> Any:
             raise _FakeRocqError("bad1 not a tactic")
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         assert errs[0].proof_name == "t"
@@ -232,7 +233,7 @@ class TestBounds:
         def handler(state: Any, body: str, t: Any) -> Any:
             raise _FakeRocqError("False not provable")
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq, max_errors=5)
         assert errs is not None and len(errs) == 5
         assert [e.proof_name for e in errs] == [f"t{i}" for i in range(5)]
@@ -250,7 +251,7 @@ class TestBounds:
             _make_toc_element("t2", "Theorem", 2),
         ]
         source = "Theorem t1 : True.\nProof. trivial. Qed.\nTheorem t2 : True.\nProof. trivial. Qed.\n"
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq, per_call_timeout=7.0)
         assert errs == []
         assert observed == [7, 7]
@@ -269,7 +270,7 @@ class TestBounds:
                 raise _FakeRocqError("Tactic timeout", code=-32003)
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         assert errs[0].proof_name == "t1"
@@ -302,7 +303,7 @@ class TestResume:
                 raise _FakeRocqError(f"err in {'t1' if 't1' in body else 't3'}")
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 2
         assert errs[0].proof_name == "t1"
@@ -323,7 +324,7 @@ class TestResume:
         def resume_handler(file: str, line: int, char: int) -> Any:
             raise _FakeRocqError("resume failed")
 
-        pyrocq = _MockPet(
+        pyrocq = _MockPyrocq(
             toc_result=_toc(elements),
             run_handler=handler,
             resume_handler=resume_handler,
@@ -358,7 +359,7 @@ class TestTopLevelCascade:
             # must stop at the top-level failure regardless.
             raise _FakeRocqError("Unable to locate library does_not_exist")
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         assert errs[0].kind == "<top-level>"
@@ -391,7 +392,7 @@ class TestChunkBuilder:
             seen_bodies.append(body)
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs == []
         # We should see exactly two chunks (one per theorem) — no empty
@@ -407,7 +408,7 @@ class TestChunkBuilder:
         def handler(state: Any, body: str, t: Any) -> Any:
             raise _FakeRocqError("Cannot find Arith")
 
-        pyrocq = _MockPet(toc_result=[], run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=[], run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs is not None and len(errs) == 1
         assert errs[0].proof_name is None
@@ -427,7 +428,7 @@ class TestChunkBuilder:
             seen_bodies.append(body)
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         errs = collect_file_errors("f.v", source, pyrocq)
         assert errs == []
         # The first chunk is just line 0 because no closer is present.
@@ -457,7 +458,7 @@ class TestDedup:
             bodies.append(body)
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         collect_file_errors("f.v", source, pyrocq)
         assert len(bodies) == 1
 
@@ -479,7 +480,7 @@ class TestDedup:
             seen_chunks.append((len(seen_chunks), body))
             return "ok"
 
-        pyrocq = _MockPet(toc_result=_toc(elements), run_handler=handler)
+        pyrocq = _MockPyrocq(toc_result=_toc(elements), run_handler=handler)
         collect_file_errors("f.v", source, pyrocq)
         # We expect: an inter-chunk for lines 0..3, then the real_t chunk.
         assert any("line 4" in body for _, body in seen_chunks)

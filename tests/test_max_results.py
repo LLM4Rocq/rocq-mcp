@@ -11,7 +11,7 @@ import pytest
 
 import rocq_mcp.server as _server
 import rocq_mcp.interactive as _int
-from tests.conftest import _MockPetBase, make_lifespan_state
+from tests.conftest import _MockPyrocqBase, make_lifespan_state
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +25,7 @@ def _patch_pyrocq_boundary(monkeypatch):
             self.feedback = feedback
             self.proof_finished = False
 
-    class MockPet:
+    class MockPyrocq:
         def __init__(self):
             # ``_pyrocq_alive`` consults pyrocq.process.poll() inside the
             # RocqError handler, so the mock must expose it.
@@ -41,7 +41,7 @@ def _patch_pyrocq_boundary(monkeypatch):
         def set_workspace(self, debug=False, dir=""):
             pass
 
-    mock_pyrocq = MockPet()
+    mock_pyrocq = MockPyrocq()
     monkeypatch.setattr(_server, "_ensure_pyrocq", lambda ls: mock_pyrocq)
     # Bypass import caching — just return a mock state directly
     monkeypatch.setattr(
@@ -56,7 +56,7 @@ def _patch_pyrocq_boundary(monkeypatch):
     _server._pyrocq_semaphore = None
 
 
-class TestMaxResultsEdgeCases(_MockPetBase):
+class TestMaxResultsEdgeCases(_MockPyrocqBase):
     """Unit tests for max_results truncation logic."""
 
     @pytest.mark.asyncio

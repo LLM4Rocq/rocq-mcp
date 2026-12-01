@@ -151,7 +151,7 @@ class TestDiagSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestDiagPetSampling:
+class TestDiagPyrocqSampling:
     @pytest.mark.asyncio
     async def test_pyrocq_uptime_reflects_started_at(self, monkeypatch):
         ls = _fresh_lifespan_state()
@@ -258,14 +258,10 @@ class TestRestartCounters:
             def connect(self):
                 pass
 
-        class _StubMode:
-            STDIO = "stdio"
-
         import sys
 
         fake_mod = type(sys)("pyrocq")
         fake_mod.Pyrocq = _StubPyrocq
-        fake_mod.PyrocqMode = _StubMode
         fake_mod.RocqError = type("RocqError", (Exception,), {})
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
@@ -449,14 +445,10 @@ class TestPeakRss:
             def connect(self):
                 pass
 
-        class _StubMode:
-            STDIO = "stdio"
-
         import sys
 
         fake_mod = type(sys)("pyrocq")
         fake_mod.Pyrocq = _StubPyrocq
-        fake_mod.PyrocqMode = _StubMode
         fake_mod.RocqError = type("RocqError", (Exception,), {})
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
@@ -585,7 +577,7 @@ class TestRecentErrors:
         )
 
     @pytest.mark.asyncio
-    async def test_recent_errors_records_petanque_error(self, monkeypatch):
+    async def test_recent_errors_records_rocq_error(self, monkeypatch):
         try:
             from pyrocq import RocqError
         except ImportError:
@@ -859,7 +851,7 @@ class TestRecentErrorsCrashPaths:
         assert ls["recent_errors"][-1]["tool"] == "OSErrOp"
 
     @pytest.mark.asyncio
-    async def test_recent_errors_records_dead_petanque_error(self, monkeypatch):
+    async def test_recent_errors_records_dead_rocq_error(self, monkeypatch):
         """When pyrocq has died (poll() != None) and RocqError fires,
         ``reason="crashed"`` is recorded and ``pyrocq_restarted: True``."""
         try:
@@ -879,16 +871,16 @@ class TestRecentErrorsCrashPaths:
             lambda lstate: lstate.update(pyrocq_client=None),
         )
 
-        def fn_petanque(pyrocq):
+        def fn_rocq_error(pyrocq):
             raise RocqError(99, "pyrocq died mid-call")
 
-        result = await _run_with_pyrocq(fn_petanque, ls, "DeadPetOp")
+        result = await _run_with_pyrocq(fn_rocq_error, ls, "DeadPyrocqOp")
         assert result["success"] is False
         assert result["reason"] == "crashed"
         assert result.get("pyrocq_restarted") is True
         e = ls["recent_errors"][-1]
         assert e["reason"] == "crashed"
-        assert e["tool"] == "DeadPetOp"
+        assert e["tool"] == "DeadPyrocqOp"
 
     @pytest.mark.asyncio
     async def test_recent_errors_records_pyrocq_unavailable(self, monkeypatch):
@@ -923,14 +915,10 @@ class TestSpawnInvariants:
             def __init__(self, *a, **kw):
                 raise RuntimeError("simulated init failure")
 
-        class _StubMode:
-            STDIO = "stdio"
-
         import sys
 
         fake_mod = type(sys)("pyrocq")
         fake_mod.Pyrocq = _ExplodingPyrocq
-        fake_mod.PyrocqMode = _StubMode
         fake_mod.RocqError = type("RocqError", (Exception,), {})
         monkeypatch.setitem(sys.modules, "pyrocq", fake_mod)
 
@@ -1037,7 +1025,7 @@ class TestExtraValidationRecording:
 # ---------------------------------------------------------------------------
 
 
-class TestPetRssSampleStatus:
+class TestPyrocqRssSampleStatus:
     @pytest.mark.asyncio
     async def test_pyrocq_rss_sample_status_no_pyrocq(self):
         ls = _fresh_lifespan_state()

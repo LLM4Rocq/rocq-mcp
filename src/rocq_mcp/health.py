@@ -3,7 +3,7 @@
 
 This module is deliberately *generic*: it does not assume any particular
 opam layout.  It reports the toolchain the running server actually
-resolves (the ``rocq c`` / ``pyrocq`` binaries on the server process's
+resolves (the ``rocq`` / ``pyrocq-server`` binaries on the server process's
 ``PATH``) and, when the install looks like opam, the active switch.  When
 it does not look like opam (a system install, a Nix store path, a
 hand-built ``rocq c``), it degrades gracefully: the binary paths and
@@ -32,9 +32,10 @@ from typing import Any
 import rocq_mcp as _rocq_mcp  # for __version__
 import rocq_mcp.server as _server
 
-# Short per-probe budget for the ``rocq --print-version`` / ``pyrocq --version``
-# subprocess.  These are fast (tens of ms); the cap is pure insurance against
-# a wedged binary so a health check never hangs the event loop's worker thread.
+# Short per-probe budget for the ``rocq --print-version`` /
+# ``pyrocq-server --version`` subprocess.  These are fast (tens of ms); the
+# cap is pure insurance against a wedged binary so a health check never hangs
+# the event loop's worker thread.
 _VERSION_TIMEOUT: float = 5.0
 
 # Budget for ``opam env`` / ``opam switch list`` invocations in rocq_switch.
@@ -81,7 +82,7 @@ def _resolve_binary(name: str) -> str | None:
 
     ``shutil.which`` handles both bare names (searched on ``PATH``) and
     explicit paths (returned if executable), which is exactly the
-    resolution ``rocq c`` / ``pyrocq`` undergo at call time.  Returns ``None``
+    resolution ``rocq`` / ``pyrocq-server`` undergo at call time.  Returns ``None``
     when nothing resolves.
     """
     return shutil.which(name)
@@ -92,7 +93,7 @@ def _binary_version(path: str | None, args: list[str]) -> str | None:
 
     Best-effort: any OSError / non-zero exit / timeout yields ``None`` so a
     health probe never raises.  ``rocq --print-version`` and
-    ``pyrocq --version`` both return promptly; the timeout is insurance.
+    ``pyrocq-server --version`` both return promptly; the timeout is insurance.
     """
     if not path:
         return None
@@ -250,8 +251,8 @@ def build_health_snapshot(lifespan_state: dict[str, Any]) -> dict[str, Any]:
         )
 
     # "ok" = the server can do its core job: rocq c resolves.  Interactive
-    # capability (pyrocq + pyrocq) is reported separately so a compiler-only
-    # deployment still reads as healthy.
+    # capability (pyrocq client + pyrocq-server) is reported separately so a
+    # compiler-only deployment still reads as healthy.
     ok = compiler_path is not None
 
     return {

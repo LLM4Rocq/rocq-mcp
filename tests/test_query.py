@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from rocq_mcp.interactive import run_query
-from tests.conftest import PYROCQ_AVAILABLE, _MockPetBase
+from tests.conftest import PYROCQ_AVAILABLE, _MockPyrocqBase
 
 _pyrocq_only = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
@@ -194,10 +194,10 @@ class TestQueryMaxResults:
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFileMode(_MockPetBase):
+class TestQueryFileMode(_MockPyrocqBase):
     """Tests for the file-based query mode (mutually exclusive with preamble).
 
-    Inherits from _MockPetBase so the real _run_with_pyrocq executes around a
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
     mocked pyrocq boundary — lock/semaphore/timeout/exception paths are
     exercised, not bypassed.
     """
@@ -474,7 +474,7 @@ class TestGetFileEndState:
         the cached value, no ``pyrocq.set_workspace`` call should fire.
         The previous eager-reset behaviour thrashed pyrocq across sibling
         calls on the same project for no Rocq-semantic benefit
-        (coq-lsp re-reads the .v file on every get_state_at_pos)."""
+        (pyrocq-server re-reads the .v file on every get_state_at_pos)."""
         from rocq_mcp.interactive import _get_file_end_state
         from unittest.mock import MagicMock
 
@@ -741,10 +741,10 @@ class TestRocqQueryTimeout:
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFromStateUnit(_MockPetBase):
+class TestQueryFromStateUnit(_MockPyrocqBase):
     """Unit tests for run_query's from_state mode (no pyrocq required).
 
-    Inherits from _MockPetBase so the real _run_with_pyrocq executes around a
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
     mocked pyrocq boundary — the orchestrator's exception / lock paths run.
     """
 
@@ -930,10 +930,10 @@ class TestQueryFromStateUnit(_MockPetBase):
 # ---------------------------------------------------------------------------
 
 
-class TestQueryFromStateValidation(_MockPetBase):
+class TestQueryFromStateValidation(_MockPyrocqBase):
     """Validation tests for from_state — exercised against the core run_query.
 
-    Inherits from _MockPetBase so the real _run_with_pyrocq executes around a
+    Inherits from _MockPyrocqBase so the real _run_with_pyrocq executes around a
     mocked pyrocq boundary.
     """
 

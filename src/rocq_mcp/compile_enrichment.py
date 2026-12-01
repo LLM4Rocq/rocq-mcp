@@ -1,7 +1,7 @@
 """Compile-error-state orchestration.
 
 Wraps the compiler-only ``run_compile`` / ``run_compile_file`` from
-:mod:`rocq_mcp.compile` with best-effort PYROCQ state capture at the
+:mod:`rocq_mcp.compile` with best-effort pyrocq proof-state capture at the
 error position.  Lives in its own module (not in ``compile.py``) so
 that ``compile.py`` stays free of any pyrocq dependency for its
 core operation.
@@ -105,7 +105,7 @@ async def _capture_compile_error_state(
     resolved_file: str | None = None,
     timeout: float | None = None,
 ) -> _CaptureResult:
-    """Best-effort PYROCQ lookup of the proof state at a compile error.
+    """Best-effort pyrocq lookup of the proof state at a compile error.
 
     Returns a :class:`_CaptureResult` ``{"status": <_StateCaptureStatus>,
     "state": <dict|None>}``.  ``state`` is the captured state dict on
@@ -276,7 +276,7 @@ async def run_compile_with_state(
     include_warnings: bool = True,
     lifespan_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Async wrapper for run_compile that enriches failures with PYROCQ state."""
+    """Async wrapper for run_compile that enriches failures with the proof state."""
     result = run_compile(source, workspace, timeout, include_warnings)
     if lifespan_state is None:
         return result
@@ -369,7 +369,7 @@ async def run_compile_file_with_state(
     mode: str = "full",
     timing: bool = False,
 ) -> dict[str, Any]:
-    """Async wrapper for run_compile_file that enriches failures with PYROCQ state.
+    """Async wrapper for run_compile_file that enriches failures with the proof state.
 
     *keep_vo* is forwarded to :func:`run_compile_file` to preserve the
     ``.vo``/``.vok``/``.vos`` outputs after a successful (or failed) rocq c run.

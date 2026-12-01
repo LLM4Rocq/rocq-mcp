@@ -14,7 +14,7 @@ Coverage matrix:
   pyrocq-touching ``run_*`` core implementations.
 - ``TestWrapperNoContextEnvelope`` — every ``@mcp.tool`` wrapper at
   the ``ctx is None`` boundary (8 tools).
-- ``TestPetSideEnvelope`` — pyrocq-side failures (``crashed`` / live
+- ``TestPyrocqSideEnvelope`` — pyrocq-side failures (``crashed`` / live
   RocqError, ``unavailable`` / FileNotFoundError, ``crashed`` /
   OSError) routed through ``_run_with_pyrocq`` directly.  Mocks the
   pyrocq client so the test exercises every except arm without needing
@@ -212,7 +212,7 @@ class TestWrapperNoContextEnvelope:
         )
 
 
-class TestPetSideEnvelope:
+class TestPyrocqSideEnvelope:
     """Each pyrocq-side failure path through ``_run_with_pyrocq`` produces the
     unified envelope with the right ``reason``.  The prior contract
     test only covered the ``validation`` branch — these mock-based
@@ -221,7 +221,7 @@ class TestPetSideEnvelope:
     FileNotFoundError, ``unavailable`` / ImportError)."""
 
     @pytest.mark.asyncio
-    async def test_live_petanque_error_envelope(self, monkeypatch):
+    async def test_live_rocq_error_envelope(self, monkeypatch):
         """A RocqError with pyrocq still alive: ``reason=crashed``,
         no ``pyrocq_restarted``."""
         import rocq_mcp.server as _server
@@ -245,7 +245,7 @@ class TestPetSideEnvelope:
         )
 
     @pytest.mark.asyncio
-    async def test_dead_petanque_error_envelope(self, monkeypatch):
+    async def test_dead_rocq_error_envelope(self, monkeypatch):
         """RocqError with pyrocq dead (poll() != None): ``reason=crashed``,
         ``pyrocq_restarted=True``."""
         import rocq_mcp.server as _server

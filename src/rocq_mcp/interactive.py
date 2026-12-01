@@ -63,9 +63,10 @@ _MAX_TOTAL_FEEDBACK: int = 200_000  # Max total chars across all feedback steps
 # would be ~3 MB of source and far past any practical Coq build).
 _MAX_LINE_CHAR_RANGE: int = 100_000
 
-# LSP DiagnosticSeverity: 1=Error, 2=Warning, 3=Information, 4=Hint.
-# See coq-lsp 0.2.5+9.1: lang/diagnostic.ml.
-_LSP_SEVERITY_WARNING: int = 2
+# Level of a pyrocq feedback message (``State.feedback`` is a list of
+# ``(level, text)``): 1=Error, 2=Warning, 3=Notice, 4=Info, 5=Debug
+# (pyrocq-server's ``Rocq.level_code``).
+_FEEDBACK_LEVEL_WARNING: int = 2
 
 
 def _truncate_result(text: str, max_length: int) -> str:
@@ -79,9 +80,9 @@ def _extract_feedback(state: Any, *, include_warnings: bool = True) -> str | Non
     """Extract non-empty feedback from a pyrocq State, joined as a string.
 
     Returns *None* when there is nothing to report.  When
-    ``include_warnings=False``, drops entries at LSP Warning severity
-    (level 2) so warning noise does not crowd out tool output (Print /
-    Search / vm_compute traces). See coq-lsp 0.2.5+9.1 ``lang/diagnostic.ml``.
+    ``include_warnings=False``, drops entries at Warning level (2, see
+    ``_FEEDBACK_LEVEL_WARNING``) so warning noise does not crowd out tool
+    output (Print / Search / vm_compute traces).
     """
     if include_warnings:
         msgs = [msg for _, msg in (state.feedback or []) if msg]
@@ -89,7 +90,7 @@ def _extract_feedback(state: Any, *, include_warnings: bool = True) -> str | Non
         msgs = [
             msg
             for lvl, msg in (state.feedback or [])
-            if msg and lvl != _LSP_SEVERITY_WARNING
+            if msg and lvl != _FEEDBACK_LEVEL_WARNING
         ]
     if not msgs:
         return None
@@ -693,7 +694,7 @@ async def run_query(
         feedback = state.feedback or []
         if not include_warnings:
             feedback = [
-                (lvl, msg) for lvl, msg in feedback if lvl != _LSP_SEVERITY_WARNING
+                (lvl, msg) for lvl, msg in feedback if lvl != _FEEDBACK_LEVEL_WARNING
             ]
 
         # Apply result-count limit before character truncation
@@ -1277,7 +1278,7 @@ def _build_position_start_result(
 ) -> dict[str, Any]:
     """Return the rocq_start-style payload for a position-based state.
 
-    ``line`` / ``character`` are 0-indexed.  Petanque rounds the cursor
+    ``line`` / ``character`` are 0-indexed.  pyrocq rounds the cursor
     forward through the sentence it lies in: a cursor on any character
     of a sentence (first letter through terminating period) yields the
     state AFTER that sentence; a cursor in the whitespace before a

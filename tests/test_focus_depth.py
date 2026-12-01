@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import _MockPetBase
+from tests.conftest import _MockPyrocqBase
 
 
 def _fake_goals(stack_depth: int, n_goals: int = 1) -> SimpleNamespace:
@@ -72,7 +72,7 @@ class TestGoalsWithDepth:
         assert _try_get_goals_with_depth(mock_pyrocq, object()) == (None, None)
 
 
-class TestFocusDepthCheck(_MockPetBase):
+class TestFocusDepthCheck(_MockPyrocqBase):
     """``focus_depth`` on the ``run_check`` success envelope."""
 
     @pytest.mark.asyncio
@@ -99,7 +99,7 @@ class TestFocusDepthCheck(_MockPetBase):
         assert result["focus_depth"] == 2
 
 
-class TestFocusDepthStepMulti(_MockPetBase):
+class TestFocusDepthStepMulti(_MockPyrocqBase):
     """``focus_depth`` on each ``run_step_multi`` per-tactic entry."""
 
     @pytest.mark.asyncio

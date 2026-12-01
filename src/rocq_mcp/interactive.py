@@ -765,8 +765,20 @@ async def run_query(
         cmd = command.strip()
         if not cmd.endswith("."):
             cmd += "."
-        state = pyrocq.run(state, cmd)
+        # The base state (unless the state table or the import cache holds
+        # it) and the query's result are stored nowhere: release them at
+        # once on success, or at the next call if the query failed (the
+        # server may still be busy).
+        transient = [state]
+        try:
+            state = pyrocq.run(state, cmd)
+            transient.append(state)
+        except BaseException:
+            for s in transient:
+                _queue_release(s)
+            raise
         feedback = state.feedback or []
+        _release_now(pyrocq, transient)
         if not include_warnings:
             feedback = [
                 (lvl, msg) for lvl, msg in feedback if lvl != _FEEDBACK_LEVEL_WARNING
@@ -1323,6 +1335,7 @@ async def run_toc(
         except Exception:
             end = None
         _attach_file_diagnostics(resp, end)
+        _release_now(pyrocq, [end])
         return resp
 
     return await _server._run_with_pyrocq(

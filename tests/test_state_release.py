@@ -115,6 +115,94 @@ class TestImportCacheRecheck:
         assert list(tmp_path.glob("rocq_mcp_cache_*")) == []
 
 
+def _released(client) -> list[int]:
+    return sorted(s.st for call in client.release.call_args_list for s in call.args[0])
+
+
+class TestTransientStatesAreReleased:
+    """States a call creates and stores nowhere (rocq_query's file-end state
+    and result, rocq_toc's file-end state) are released after use; states
+    held by the state table or the import cache are not."""
+
+    @pytest.fixture
+    def ls(self):
+        ls = make_lifespan_state()
+        ls["current_workspace"] = "/tmp"
+        return ls
+
+    def _run(self, coro_fn, client):
+        with (
+            patch("rocq_mcp.server._ensure_pyrocq", return_value=client),
+            patch("rocq_mcp.server._set_workspace_if_needed"),
+        ):
+            return asyncio.run(coro_fn())
+
+    def test_query_file_mode(self, ls, tmp_path):
+        (tmp_path / "A.v").write_text("Definition a := 1.\n")
+        client = MagicMock()
+        client.get_state_at_pos.return_value = _state(30)
+        client.run.return_value = _state(31)
+        res = self._run(
+            lambda: _int.run_query(
+                "Check a.", "", str(tmp_path), ls, file=str(tmp_path / "A.v")
+            ),
+            client,
+        )
+        assert res["success"] is True, res
+        assert _released(client) == [30, 31]
+
+    def test_query_from_state_keeps_the_table_state(self, ls):
+        sid = _add(_state(40))
+        client = MagicMock()
+        client.run.return_value = _state(41)
+        res = self._run(
+            lambda: _int.run_query("Check nat.", "", "/tmp", ls, from_state=sid),
+            client,
+        )
+        assert res["success"] is True, res
+        assert _released(client) == [41]
+        assert sid in _int._state_table
+
+    def test_query_preamble_keeps_the_import_cache_state(self, ls, tmp_path):
+        client = MagicMock()
+        client.get_state_at_pos.return_value = _state(50)
+        client.run.return_value = _state(51)
+        res = self._run(
+            lambda: _int.run_query(
+                "Check nat.", "Require Import Arith.", str(tmp_path), ls
+            ),
+            client,
+        )
+        assert res["success"] is True, res
+        assert _released(client) == [51]
+        _int.remove_import_cache_files()
+
+    def test_failed_query_queues_its_states(self, ls, tmp_path):
+        (tmp_path / "A.v").write_text("Definition a := 1.\n")
+        client = MagicMock()
+        client.get_state_at_pos.return_value = _state(60)
+        client.run.side_effect = RuntimeError("boom")
+        res = self._run(
+            lambda: _int.run_query(
+                "Check a.", "", str(tmp_path), ls, file=str(tmp_path / "A.v")
+            ),
+            client,
+        )
+        assert res["success"] is False
+        assert [s.st for s in _int._pending_release] == [60]
+
+    def test_toc_end_state(self, ls, tmp_path):
+        (tmp_path / "A.v").write_text("Definition a := 1.\n")
+        client = MagicMock()
+        client.toc.return_value = []
+        client.get_state_at_pos.return_value = _state(70)
+        res = self._run(
+            lambda: _int.run_toc(str(tmp_path / "A.v"), str(tmp_path), ls), client
+        )
+        assert res["success"] is True, res
+        assert _released(client) == [70]
+
+
 class TestStepMultiReleasesExploredStates:
     def test_explored_states_are_released(self):
         parent = _state(10)

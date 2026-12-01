@@ -6,7 +6,7 @@ The interactive backend moves from pytanque / coq-lsp (`pet`) to [pyrocq](https:
 
 ### Breaking changes
 
-- **Install**: the interactive tools need `pyrocq-server` (`opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git`, OCaml >= 5.3), installed in the same opam switch as `rocq c`. coq-lsp is no longer used.
+- **Install**: the interactive tools need [pyrocq 0.1.0](https://github.com/LLM4Rocq/pyrocq/releases/tag/0.1.0): `pyrocq-server` (`opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git#0.1.0`, OCaml >= 5.3), installed in the same opam switch as `rocq c`. coq-lsp is no longer used.
 - **`pet` renamed to `pyrocq`** everywhere, with no aliases:
   - environment variables: `ROCQ_PET_TIMEOUT` → `ROCQ_PYROCQ_TIMEOUT`, `ROCQ_MAX_PET_RSS_MB` → `ROCQ_MAX_PYROCQ_RSS_MB`, `ROCQ_PET_TIMEOUT_GRACE` → `ROCQ_PYROCQ_TIMEOUT_GRACE`;
   - response fields: `pet_restarted` → `pyrocq_restarted`, `toolchain.pet` → `toolchain.pyrocq`, `pet_pid` / `pet_rss_mb` / … → `pyrocq_*`.

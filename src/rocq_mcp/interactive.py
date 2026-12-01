@@ -1609,9 +1609,11 @@ def _run_one_check_command(
     the driver to return verbatim, ``new_state`` is the pre-call
     ``state`` and ``new_state_id`` is ``prev_state_id``.  When the pyrocq
     process itself died the underlying :class:`RocqError` is
-    re-raised so ``_run_with_pyrocq`` can surface ``pyrocq_restarted=True``.
+    re-raised so ``_run_with_pyrocq`` can surface ``pyrocq_restarted=True``;
+    so is a client-side timeout (``CLIENT_TIMEOUT``), reported as
+    ``reason="timeout"``.
     """
-    from pyrocq import RocqError
+    from pyrocq import CLIENT_TIMEOUT, RocqError
 
     try:
         if _is_timeout_eligible(cmd) and timeout >= 1:
@@ -1646,7 +1648,12 @@ def _run_one_check_command(
         )
         return new_state, new_state_id, feedback_entry, None
     except RocqError as e:
-        if not _server._pyrocq_alive(lifespan_state.get("pyrocq_client")):
+        # A dead pyrocq, or a client-side timeout (pyrocq-server still busy
+        # with the command), is not a tactic failure: re-raise so
+        # ``_run_with_pyrocq`` reports it (pyrocq_restarted / timeout).
+        if e.code == CLIENT_TIMEOUT or not _server._pyrocq_alive(
+            lifespan_state.get("pyrocq_client")
+        ):
             raise
         _server._record_error(
             lifespan_state,
@@ -1971,7 +1978,7 @@ async def run_step_multi(
 
     def _execute(pyrocq: Any) -> dict[str, Any]:
         try:
-            from pyrocq import RocqError
+            from pyrocq import CLIENT_TIMEOUT, RocqError
         except ImportError:
             return {
                 "success": False,
@@ -2037,8 +2044,12 @@ async def run_step_multi(
                 if depth is not None:
                     entry_dict["focus_depth"] = depth
             except RocqError as e:
-                # If pyrocq died, re-raise so outer handler detects it.
-                if not _server._pyrocq_alive(lifespan_state.get("pyrocq_client")):
+                # If pyrocq died, or the client timed out waiting for it
+                # (pyrocq-server still busy), re-raise so the outer handler
+                # reports pyrocq_restarted / reason="timeout".
+                if e.code == CLIENT_TIMEOUT or not _server._pyrocq_alive(
+                    lifespan_state.get("pyrocq_client")
+                ):
                     raise
                 # Tag the same reason rocq_check uses for mid-batch
                 # failures so an agent dispatcher can treat per-tactic

@@ -1652,7 +1652,7 @@ async def _run_with_pyrocq(
     ``"memory_exhausted"``, ``"lock_contended"``, ``"unavailable"``).
     """
     try:
-        from pyrocq import RocqError
+        from pyrocq import CLIENT_TIMEOUT, RocqError
     except ImportError:
         return _fail(
             lifespan_state if auto_record else None,
@@ -1664,6 +1664,29 @@ async def _run_with_pyrocq(
     _timeout: float = (
         timeout if timeout is not None else lifespan_state["pyrocq_timeout"]
     )
+
+    async def _timeout_failure() -> dict[str, Any]:
+        return await _handle_pyrocq_failure(
+            lifespan_state,
+            tool,
+            reason="timeout",
+            error=(
+                f"{tool} timed out after {_timeout}s. "
+                f"Retry with `{tool}(..., timeout=<seconds>)` "
+                f"(e.g. `timeout=180` for files with heavy library imports). "
+                f"Server-side defaults: ROCQ_PYROCQ_TIMEOUT (base, default 30s), "
+                f"ROCQ_QUERY_TIMEOUT_CAP (cap, default 300s). "
+                f"If the response also includes `clamped_timeout`, you have "
+                f"hit `ROCQ_QUERY_TIMEOUT_CAP`; call `rocq_diag` for memory "
+                f"headroom and consider `rocq_start(..., force_restart=True)` "
+                f"instead of bumping further."
+            ),
+            killed_pyrocq=True,
+            on_timeout=on_timeout,
+            partial_state=partial_state,
+            auto_record=auto_record,
+        )
+
     # Lock acquire uses a shorter timeout than wait_for so that
     # _PyrocqLockTimeout fires before asyncio.TimeoutError on contention.
     # This avoids unnecessarily killing pyrocq when the issue is just
@@ -1724,26 +1747,7 @@ async def _run_with_pyrocq(
                     partial_state,
                     auto_record=auto_record,
                 )
-            return await _handle_pyrocq_failure(
-                lifespan_state,
-                tool,
-                reason="timeout",
-                error=(
-                    f"{tool} timed out after {_timeout}s. "
-                    f"Retry with `{tool}(..., timeout=<seconds>)` "
-                    f"(e.g. `timeout=180` for files with heavy library imports). "
-                    f"Server-side defaults: ROCQ_PYROCQ_TIMEOUT (base, default 30s), "
-                    f"ROCQ_QUERY_TIMEOUT_CAP (cap, default 300s). "
-                    f"If the response also includes `clamped_timeout`, you have "
-                    f"hit `ROCQ_QUERY_TIMEOUT_CAP`; call `rocq_diag` for memory "
-                    f"headroom and consider `rocq_start(..., force_restart=True)` "
-                    f"instead of bumping further."
-                ),
-                killed_pyrocq=True,
-                on_timeout=on_timeout,
-                partial_state=partial_state,
-                auto_record=auto_record,
-            )
+            return await _timeout_failure()
         except _PyrocqLockTimeout:
             return await _handle_pyrocq_failure(
                 lifespan_state,
@@ -1753,6 +1757,11 @@ async def _run_with_pyrocq(
                 auto_record=auto_record,
             )
         except RocqError as e:
+            if e.code == CLIENT_TIMEOUT:
+                # The pyrocq client gave up waiting for a reply (a per-call
+                # timeout): pyrocq-server is still busy with the request, so
+                # this is the same situation as the asyncio timeout above.
+                return await _timeout_failure()
             if not _pyrocq_alive(lifespan_state.get("pyrocq_client")):
                 return await _handle_pyrocq_failure(
                     lifespan_state,

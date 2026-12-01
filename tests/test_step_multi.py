@@ -397,7 +397,7 @@ class TestStepMultiReal:
         (poll() returns non-None), run_step_multi should detect the dead pyrocq,
         invalidate it, and return pyrocq_restarted=True.
         """
-        from pyrocq import RocqError
+        from pyrocq import SERVER_DIED, RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -415,8 +415,7 @@ class TestStepMultiReal:
         )
 
         # Build a RocqError to raise from _ensure_pyrocq
-        err = RocqError.__new__(RocqError)
-        err.message = "pyrocq crashed unexpectedly"
+        err = RocqError(SERVER_DIED, "pyrocq crashed unexpectedly")
 
         # Build a mock pyrocq with dead process (poll() returns exit code)
         mock_dead_pyrocq = MagicMock()
@@ -447,7 +446,7 @@ class TestStepMultiReal:
         alive (poll() returns None), run_step_multi should return a normal
         error without pyrocq_restarted.
         """
-        from pyrocq import RocqError
+        from pyrocq import ROCQ_ERROR, RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -465,8 +464,7 @@ class TestStepMultiReal:
         )
 
         # Build a RocqError to raise from _ensure_pyrocq
-        err = RocqError.__new__(RocqError)
-        err.message = "tactic failed"
+        err = RocqError(ROCQ_ERROR, "tactic failed")
 
         # Build a mock pyrocq with alive process (poll() returns None)
         mock_alive_pyrocq = MagicMock()
@@ -495,7 +493,7 @@ class TestStepMultiReal:
         still alive) must tag the entry with reason="tactic_failed" so
         agents can dispatch on it the same way they do on rocq_check
         mid-batch failures — not just `{success: False, error}`."""
-        from pyrocq import RocqError
+        from pyrocq import ROCQ_ERROR, RocqError
 
         from rocq_mcp.interactive import run_step_multi, _state_add
 
@@ -511,8 +509,7 @@ class TestStepMultiReal:
         )
 
         # Build a mock pyrocq whose .run raises a live RocqError.
-        err = RocqError.__new__(RocqError)
-        err.message = "Reference omega_bad_tactic not found."
+        err = RocqError(ROCQ_ERROR, "Reference omega_bad_tactic not found.")
         mock_alive_pyrocq = MagicMock()
         mock_alive_pyrocq.process = MagicMock()
         mock_alive_pyrocq.process.poll = MagicMock(return_value=None)
@@ -539,6 +536,55 @@ class TestStepMultiReal:
             assert entry["success"] is False
             assert entry["reason"] == "tactic_failed"
             assert "error" in entry
+
+    def test_client_timeout_reports_timeout_not_tactic_failed(self):
+        """A per-tactic CLIENT_TIMEOUT (pyrocq-server still busy) aborts the
+        call with reason="timeout" and keeps the earlier per-tactic
+        results, instead of tagging the entry tactic_failed."""
+        from types import SimpleNamespace
+
+        from pyrocq import CLIENT_TIMEOUT, RocqError
+
+        from rocq_mcp.interactive import run_step_multi, _state_add
+
+        injected_id = _state_add(
+            state=_make_mock_state(proof_finished=False),
+            file="test.v",
+            theorem="t",
+            workspace="/tmp",
+            parent_id=None,
+            tactic=None,
+            step=0,
+        )
+        mock_alive_pyrocq = MagicMock()
+        mock_alive_pyrocq.process.poll = MagicMock(return_value=None)
+        mock_alive_pyrocq.run = MagicMock(
+            side_effect=[
+                _make_mock_state(proof_finished=False),
+                RocqError(CLIENT_TIMEOUT, "Timeout on request 7"),
+            ]
+        )
+        mock_alive_pyrocq.complete_goals.return_value = SimpleNamespace(
+            goals=[], stack=[], shelf=[], given_up=[]
+        )
+
+        lifespan_state = make_lifespan_state()
+        lifespan_state["pyrocq_client"] = mock_alive_pyrocq
+        lifespan_state["current_workspace"] = "/tmp"
+
+        with patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_alive_pyrocq):
+            result = asyncio.run(
+                run_step_multi(
+                    tactics=["idtac.", "repeat idtac."],
+                    lifespan_state=lifespan_state,
+                    from_state=injected_id,
+                )
+            )
+
+        assert result["success"] is False
+        assert result["reason"] == "timeout"
+        assert result["pyrocq_restarted"] is True
+        assert [r["tactic"] for r in result["partial_results"]] == ["idtac."]
 
 
 # ---------------------------------------------------------------------------
@@ -878,7 +924,7 @@ class TestStepMultiDeadPetDetection:
         combined with _pyrocq_alive() returning False triggers a re-raise,
         which the outer handler catches and returns pyrocq_restarted=True.
         """
-        from pyrocq import RocqError
+        from pyrocq import SERVER_DIED, RocqError
 
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -896,8 +942,7 @@ class TestStepMultiDeadPetDetection:
         )
 
         # Build a RocqError for pyrocq.run() to raise
-        err = RocqError.__new__(RocqError)
-        err.message = "connection lost"
+        err = RocqError(SERVER_DIED, "connection lost")
 
         # Build a mock pyrocq that dies when run() is called:
         # _ensure_pyrocq is patched to return mock_pyrocq directly (no poll check),

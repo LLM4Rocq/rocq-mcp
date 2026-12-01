@@ -910,6 +910,66 @@ class TestCheckMultiCommandTimeout:
             assert t == 10, f"Expected per-command timeout of 10, got {t}"
 
 
+class TestCheckClientTimeout:
+    """A pyrocq CLIENT_TIMEOUT is a timeout, not a tactic failure."""
+
+    pytestmark = []
+
+    @pytest.fixture(autouse=True)
+    def _reset_state_and_semaphore(self):
+        import rocq_mcp.server as srv
+        from rocq_mcp.interactive import _state_invalidate_all
+
+        _state_invalidate_all()
+        srv._pyrocq_semaphore = None
+        yield
+        _state_invalidate_all()
+        srv._pyrocq_semaphore = None
+
+    @pytest.mark.asyncio
+    async def test_client_timeout_reports_timeout(self):
+        from collections import deque
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from pyrocq import CLIENT_TIMEOUT, RocqError
+
+        import rocq_mcp.server
+        import rocq_mcp.interactive as _interactive
+
+        sid = _interactive._state_add(
+            state=SimpleNamespace(st=42, proof_finished=False, feedback=[]),
+            file="test.v",
+            theorem="test",
+            workspace="/tmp",
+            parent_id=None,
+            tactic=None,
+            step=0,
+        )
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process.poll.return_value = None  # still alive
+        mock_pyrocq.run.side_effect = RocqError(CLIENT_TIMEOUT, "Timeout on request 3")
+        lifespan_state = _make_lifespan_state()
+        lifespan_state["pyrocq_client"] = mock_pyrocq
+        lifespan_state["current_workspace"] = "/tmp"
+        lifespan_state["recent_errors"] = deque(maxlen=10)
+
+        with patch.object(rocq_mcp.server, "_ensure_pyrocq", return_value=mock_pyrocq):
+            result = await _interactive.run_check(
+                body="repeat idtac.",
+                timeout=5.0,
+                lifespan_state=lifespan_state,
+                from_state=sid,
+            )
+
+        assert result["success"] is False
+        assert result["reason"] == "timeout"
+        assert result["pyrocq_restarted"] is True
+        assert "failed_command" not in result
+        reasons = [e["reason"] for e in lifespan_state["recent_errors"]]
+        assert reasons == ["timeout"]
+
+
 # ---------------------------------------------------------------------------
 # TestCheckClamp: mock-based clamp test (no pyrocq required)
 # ---------------------------------------------------------------------------

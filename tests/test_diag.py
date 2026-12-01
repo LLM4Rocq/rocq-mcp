@@ -599,7 +599,7 @@ class TestRecentErrors:
         assert any(
             e["tool"] == "PyrocqOp"
             and "Tactic failed" in e["message"]
-            and e["reason"] == "crashed"
+            and e["reason"] == "rocq_error"
             for e in ls["recent_errors"]
         )
 
@@ -1012,6 +1012,7 @@ class TestExtraValidationRecording:
                 "unavailable",
                 "validation",
                 "not_found",
+                "rocq_error",
                 "tactic_failed",
                 "compile_error",
                 "axiom_dependency",

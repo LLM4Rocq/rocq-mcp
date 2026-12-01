@@ -1034,7 +1034,7 @@ class TestStartNotFoundAvailableInFile(_MockPyrocqBase):
             )
 
         assert result["success"] is False
-        assert result["reason"] == "crashed"
+        assert result["reason"] == "rocq_error"
         assert result["error"] == "The term true has type bool."
         assert "available_in_file" not in result
         assert "pyrocq_restarted" not in result

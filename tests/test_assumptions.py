@@ -796,8 +796,8 @@ class TestAssumptionsAvailableInFile:
         IS valid, the name is not), ``run_assumptions`` must override
         the propagated reason to ``"not_found"`` AND record a
         ``rocq_diag``-visible entry under that reason.  Otherwise the
-        diagnostic buffer mis-attributes the error to ``"crashed"``
-        (the generic reason ``_run_with_pyrocq`` sets on Coq errors).
+        diagnostic buffer mis-attributes the error to ``"rocq_error"``
+        (the generic reason ``_run_with_pyrocq`` sets on Rocq errors).
         """
         from collections import deque
         import rocq_mcp.interactive as _int
@@ -806,7 +806,7 @@ class TestAssumptionsAvailableInFile:
             return {
                 "success": False,
                 "error": "Reference fool_bound not found.",
-                "reason": "crashed",
+                "reason": "rocq_error",
             }
 
         async def mock_fetch_available(**kwargs):
@@ -827,7 +827,7 @@ class TestAssumptionsAvailableInFile:
         )
 
         assert result["success"] is False
-        # Reason was overridden from "crashed" to "not_found".
+        # Reason was overridden from "rocq_error" to "not_found".
         assert result["reason"] == "not_found"
         assert result["available_in_file"] == ["alpha", "fuel_bound", "zeta"]
 
@@ -861,7 +861,7 @@ class TestAssumptionsAvailableInFile:
             return {
                 "success": False,
                 "error": "Reference fool_bound not found.",
-                "reason": "crashed",
+                "reason": "rocq_error",
             }
 
         async def mock_fetch_available(**kwargs):

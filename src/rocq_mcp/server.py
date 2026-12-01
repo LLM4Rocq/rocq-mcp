@@ -1298,6 +1298,9 @@ _RECENT_ERROR_REASONS: frozenset[str] = _PYROCQ_SIDE_FAILURE_REASONS | frozenset
     {
         "validation",
         "not_found",
+        # Rocq rejected the request on a live pyrocq-server (an error in
+        # the file or the command); "crashed" means the server died.
+        "rocq_error",
         # rocq_check mid-batch failure (a tactic was rejected by Coq).
         "tactic_failed",
         # rocq_verify-specific reasons (see compile.run_verify).
@@ -1808,10 +1811,12 @@ async def _run_with_pyrocq(
                     partial_state=partial_state,
                     auto_record=auto_record,
                 )
+            # The server is alive: Rocq rejected the request (an error in
+            # the file or the command), nothing crashed.
             return await _handle_pyrocq_failure(
                 lifespan_state,
                 tool,
-                reason="crashed",
+                reason="rocq_error",
                 error=e.message,
                 auto_record=auto_record,
             )
@@ -2879,8 +2884,10 @@ async def rocq_diag(ctx: Context = None) -> dict[str, Any]:
       ``{tool, message, reason, ago_seconds}``.  ``reason`` is one of:
 
       - **Pyrocq-side** (set by ``_run_with_pyrocq``): ``"timeout"``,
-        ``"crashed"``, ``"memory_exhausted"``, ``"lock_contended"``,
-        ``"unavailable"``.
+        ``"crashed"`` (pyrocq-server died), ``"memory_exhausted"``,
+        ``"lock_contended"``, ``"unavailable"``.
+      - **Rocq error**: ``"rocq_error"`` (Rocq rejected the request; the
+        server is fine).
       - **Validation / lookup** (set by tools before pyrocq): ``"validation"``,
         ``"not_found"`` (rocq_start / rocq_assumptions on a typo).
       - **rocq_check mid-batch**: ``"tactic_failed"`` (a tactic was

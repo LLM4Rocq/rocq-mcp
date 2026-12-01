@@ -825,21 +825,12 @@ async def run_assumptions(
         # if a future caller pre-attached one) and when the file path
         # cannot be resolved.
         #
-        # Gate the enrichment on non-transport failures.  Two ways to be
-        # a "transport failure":
-        #   * reason in {timeout, lock_contended, unavailable,
-        #     memory_exhausted}; or
-        #   * reason == "crashed" *and* ``pyrocq_restarted`` is True (the
-        #     pyrocq process actually died — see ``_run_with_pyrocq``).
-        # A bare ``reason == "crashed"`` without ``pyrocq_restarted`` is a
-        # live RocqError (typically a Coq "Reference X not found"
-        # error from a typo'd theorem name) — exactly the case the
-        # enrichment exists to help with, so we DO run it.
+        # Gate the enrichment on non-transport failures (timeout, crashed,
+        # lock_contended, unavailable, memory_exhausted).  A ``rocq_error``
+        # (typically a Rocq "Reference X not found" from a typo'd name) is
+        # exactly the case the enrichment exists to help with.
         reason = query_result.get("reason")
-        pyrocq_restarted = query_result.get("pyrocq_restarted") is True
-        is_transport_failure = (
-            reason in _TRANSPORT_FAILURE_REASONS and reason != "crashed"
-        ) or (reason == "crashed" and pyrocq_restarted)
+        is_transport_failure = reason in _TRANSPORT_FAILURE_REASONS
         retagged_not_found = False
         if "available_in_file" not in query_result and not is_transport_failure:
             result = await _fetch_available_in_file(
@@ -853,12 +844,12 @@ async def run_assumptions(
                 # Non-empty names means the file IS valid; the failure
                 # was about the requested name (a typo).  Re-tag as
                 # ``not_found`` so ``rocq_diag`` reports it correctly
-                # rather than as the generic ``crashed`` reason
-                # ``_run_with_pyrocq`` would have set on a Coq error.
+                # rather than as the generic ``rocq_error`` reason
+                # ``_run_with_pyrocq`` sets on a Rocq error.
                 if query_result.get("reason") != "not_found":
                     query_result["reason"] = "not_found"
                     retagged_not_found = True
-        final_reason = query_result.get("reason") or "crashed"
+        final_reason = query_result.get("reason") or "rocq_error"
         # Idempotency: when reason is already ``not_found`` from the
         # inner layer (a future ``run_query`` classification) and we
         # did not retag here, skip the record to mirror the legacy
@@ -1091,12 +1082,8 @@ _DEFAULT_TOC_LIMIT: int = 500
 # enrichment skips the extra ``pyrocq.toc`` call: the failure was not
 # about the requested name and the pyrocq should not be hammered further.
 #
-# ``"crashed"`` is intentionally listed here for the *transport* sense
-# (pyrocq process died, indicated by ``pyrocq_restarted: True``).  It is also
-# the reason ``_run_with_pyrocq`` records for a *live* RocqError —
-# typically a Coq error such as ``Reference foo not found.`` — where
-# enrichment IS useful.  The runtime gate (in ``run_assumptions``)
-# treats those two cases differently using ``pyrocq_restarted``.
+# A Rocq error on a live server is ``"rocq_error"``, not listed here:
+# enrichment IS useful for it.
 #
 # This set is a strict subset of :data:`server._RECENT_ERROR_REASONS`
 # (the larger set also includes validation-only and tool-specific

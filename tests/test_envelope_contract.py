@@ -222,7 +222,7 @@ class TestPyrocqSideEnvelope:
 
     @pytest.mark.asyncio
     async def test_live_rocq_error_envelope(self, monkeypatch):
-        """A RocqError with pyrocq still alive: ``reason=crashed``,
+        """A RocqError with pyrocq still alive: ``reason=rocq_error``,
         no ``pyrocq_restarted``."""
         import rocq_mcp.server as _server
         from rocq_mcp.server import _run_with_pyrocq
@@ -241,7 +241,7 @@ class TestPyrocqSideEnvelope:
 
         _assert_failure_envelope(
             await _run_with_pyrocq(fn, ls, "rocq_query"),
-            expected_reason="crashed",
+            expected_reason="rocq_error",
         )
 
     @pytest.mark.asyncio

@@ -160,7 +160,8 @@ already has all imports and scopes set up.
 Every failure response carries `{success: False, error: str, reason: str}` so an agent can dispatch on `reason` without parsing message text. The same `reason` is recorded into the `recent_errors` ring buffer that `rocq_diag` returns. Values:
 
 - **Validation / lookup** (set by tools before reaching `pyrocq`): `"validation"`, `"not_found"` (typo on `rocq_start` / `rocq_assumptions`).
-- **Pyrocq-side** (set by `_run_with_pyrocq` on subprocess-level failures): `"timeout"`, `"crashed"`, `"memory_exhausted"`, `"lock_contended"`, `"unavailable"`. When pyrocq had to be killed, the response also carries `pyrocq_restarted: True`.
+- **Pyrocq-side** (set by `_run_with_pyrocq` on subprocess-level failures): `"timeout"`, `"crashed"` (pyrocq-server died), `"memory_exhausted"`, `"lock_contended"`, `"unavailable"`. When pyrocq had to be killed, the response also carries `pyrocq_restarted: True`.
+- **Rocq error**: `"rocq_error"` — Rocq rejected the request on a live `pyrocq-server` (an error in the file or the command, e.g. a statement that does not typecheck); the server and its states are unaffected.
 - **`rocq_check` mid-batch**: `"tactic_failed"` (Coq rejected the tactic — distinct from a transport-level `"crashed"`).
 - **`rocq_compile` / `rocq_compile_file`**: `"compile_error"` (rocq c returned non-zero).
 - **`rocq_verify`-specific**: `"compile_error"`, `"axiom_dependency"` (proof relies on `Admitted`/admit/custom axiom), `"type_mismatch"` (Phase 3 found the proof's type differs from the problem's type).

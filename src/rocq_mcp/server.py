@@ -1207,12 +1207,16 @@ def _invalidate_pyrocq(lifespan_state: dict[str, Any]) -> None:
     which is caught by the caller's broad exception handler and triggers
     a respawn on the next call.
     """
+    # Bump the generation first: a call still running on the old server
+    # (orphaned by a hard timeout) checks it after each write to shared
+    # state (check_pyrocq_call), so whatever it writes after this point is
+    # undone by itself, and whatever it wrote before is reset below.
+    lifespan_state["pyrocq_generation"] = lifespan_state.get("pyrocq_generation", 0) + 1
     pyrocq = lifespan_state.get("pyrocq_client")
     if pyrocq:
         _kill_pyrocq(pyrocq)
     lifespan_state["pyrocq_client"] = None
     lifespan_state["current_workspace"] = None
-    lifespan_state["pyrocq_generation"] = lifespan_state.get("pyrocq_generation", 0) + 1
     for hook in _pyrocq_invalidation_hooks:
         hook()
 
@@ -1234,6 +1238,14 @@ def _set_workspace_if_needed(
         _parse_project_flags(Path(ws))
         pyrocq.set_workspace(debug=False, dir=ws)
         lifespan_state["current_workspace"] = ws
+        # An orphaned call must not leave the workspace marked as sent to
+        # the new server, which never received it (_invalidate_pyrocq bumps
+        # the generation before it resets current_workspace).
+        try:
+            check_pyrocq_call()
+        except StalePyrocqCall:
+            lifespan_state["current_workspace"] = None
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -1930,6 +1942,19 @@ async def _run_with_pyrocq(
                 error="pyrocq-server not found (PATH / PYROCQ_SERVER). Install pyrocq.",
                 auto_record=auto_record,
             )
+        except StalePyrocqCall as e:
+            # pyrocq-server was restarted under this call (e.g. a concurrent
+            # rocq_start(force_restart=True)): its states are gone.
+            resp = await _handle_pyrocq_failure(
+                lifespan_state,
+                tool,
+                reason="crashed",
+                error=f"{tool}: {e}; its states are gone. Call rocq_start again.",
+                partial_state=partial_state,
+                auto_record=auto_record,
+            )
+            resp["pyrocq_restarted"] = True
+            return resp
         except (OSError, RuntimeError, ValueError, TypeError) as e:
             return await _handle_pyrocq_failure(
                 lifespan_state,
@@ -2804,9 +2829,10 @@ async def rocq_step_multi(
             share this rocq-mcp process).
         include_warnings: If True (default), per-tactic ``feedback`` includes
             all severities.  If False, drop entries at LSP Warning severity.
-        timeout: Per-call timeout in seconds for the whole batch.  The
-            per-tactic budget is ``timeout / len(tactics)`` (subject to the
-            usual ``Timeout`` eligibility rules).  Default 0 uses
+        timeout: Per-call timeout in seconds for the whole batch.  Each
+            tactic gets an equal share of what is left (time unused by
+            quick tactics goes to the later ones); a tactic stopped at its
+            share has ``reason: "timeout"``.  Default 0 uses
             ``ROCQ_PYROCQ_TIMEOUT`` (env var, default 30).  Raise this when
             individual tactics in the batch are expensive.  Clamped to
             ``ROCQ_QUERY_TIMEOUT_CAP``

@@ -233,6 +233,10 @@ def _get_or_create_import_state(
     """
     imports_key = hashlib.sha256("\n".join(import_commands).encode()).hexdigest()
     ws = str(Path(workspace).resolve())
+    # Stamp a new entry with the generation the call started with: a call
+    # orphaned by a restart must not store a state of the killed server as
+    # valid for the new one.
+    generation = _import_cache_generation
 
     cached = _import_cache.get(imports_key)
     if cached and (
@@ -264,6 +268,7 @@ def _get_or_create_import_state(
         str(cache_file), end_line, 0, timeout=_server.doc_budget()
     )
 
+    _server.check_pyrocq_call()
     if cached is not None:
         if getattr(state, "st", None) == getattr(cached.state, "st", None):
             return cached.state
@@ -279,7 +284,7 @@ def _get_or_create_import_state(
         state=state,
         imports_hash=imports_key,
         workspace=ws,
-        pyrocq_generation=_import_cache_generation,
+        pyrocq_generation=generation,
     )
 
     # Bound cache size (FIFO eviction)
@@ -396,6 +401,12 @@ def release_pending(pyrocq: Any) -> None:
     more.  Errors are ignored: releasing is only memory hygiene."""
     global _pending_release
     if not _pending_release:
+        return
+    try:
+        _server.check_pyrocq_call()
+    except _server.StalePyrocqCall:
+        # An orphaned call: the queue now holds states of the new server,
+        # which a release on the dead client would drop unreleased.
         return
     # This runs on the worker thread while the event loop may touch the
     # tables (LRU move_to_end, pop) or queue more states: take the queue
@@ -1726,6 +1737,17 @@ async def run_start(
 # ---------------------------------------------------------------------------
 
 
+def _command_failure_reason(code: int) -> str:
+    """The ``reason`` of a command that pyrocq-server (still alive) refused."""
+    from pyrocq import TIMEOUT
+
+    if code == TIMEOUT:
+        return "timeout"  # out of the call's budget, not rejected by Rocq
+    if code == _server._PYROCQ_MEMORY_LIMIT:
+        return "memory_exhausted"
+    return "tactic_failed"
+
+
 def _run_one_check_command(
     pyrocq: Any,
     state: Any,
@@ -1793,11 +1815,7 @@ def _run_one_check_command(
             raise
         # A command over pyrocq-server's memory limit is not rejected by
         # Rocq: say so, but keep the partial results like a tactic failure.
-        reason = (
-            "memory_exhausted"
-            if e.code == _server._PYROCQ_MEMORY_LIMIT
-            else "tactic_failed"
-        )
+        reason = _command_failure_reason(e.code)
         _server._record_error(lifespan_state, "rocq_check", e.message, reason=reason)
         failure = _build_check_failure_dict(
             reason=reason,
@@ -2142,16 +2160,19 @@ async def run_step_multi(
 
         explored: list[Any] = []  # states of successful tactics, stored nowhere
         deadline = time.monotonic() + _timeout
-        for tactic in tactics:
+        for i, tactic in enumerate(tactics):
             tac = tactic.strip()
             # Focus/bullet tokens ({, }, -, +, * runs) must stay bare:
             # Rocq rejects a trailing dot (e.g. "-." is a syntax error).
             if not _is_focus_token(tac) and not tac.endswith("."):
                 tac += "."
 
-            # The rest of the budget, not a fixed share: one slow tactic
-            # among quick ones must not time out.
-            tac_rocq_timeout = max(0.1, deadline - time.monotonic())
+            # The tactics are alternatives: each gets an equal share of what
+            # is left, so time quick tactics leave unused goes to a slow one,
+            # but a diverging tactic cannot starve the ones after it.
+            tac_rocq_timeout = max(
+                0.1, (deadline - time.monotonic()) / (len(tactics) - i)
+            )
 
             entry_dict: dict[str, Any] = {"tactic": tac}
             try:
@@ -2195,11 +2216,7 @@ async def run_step_multi(
                 # by Coq (live RocqError, pyrocq still alive) — not a
                 # transport-level crash.
                 entry_dict["success"] = False
-                entry_dict["reason"] = (
-                    "memory_exhausted"
-                    if e.code == _server._PYROCQ_MEMORY_LIMIT
-                    else "tactic_failed"
-                )
+                entry_dict["reason"] = _command_failure_reason(e.code)
                 entry_dict["error"] = e.message
 
             partial_state["partial_results"].append(entry_dict)

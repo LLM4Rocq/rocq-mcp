@@ -710,8 +710,9 @@ class TestStepMultiTimeoutBudget:
         yield
         cleanup()
 
-    def test_per_tactic_budget_is_the_remaining_timeout(self):
-        """Each tactic gets what is left of the call's timeout, not a share."""
+    def test_per_tactic_budget_is_a_share_of_the_remaining_timeout(self):
+        """Each tactic gets an equal share of what is left: time unused by
+        quick tactics goes to the later ones."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -772,14 +773,14 @@ class TestStepMultiTimeoutBudget:
         assert result["success"] is True
         assert len(result["results"]) == 10
         assert len(recorded_timeouts) == 10
-        # Default timeout is 30: the first tactic may use (almost) all of it.
-        assert 29.0 < recorded_timeouts[0] <= 30.0
-        for t in recorded_timeouts:
-            assert 0 < t <= 30.0
-        assert recorded_timeouts == sorted(recorded_timeouts, reverse=True)
+        # Default timeout is 30, 10 tactics: the first gets a tenth of it,
+        # the last (the others being instant) almost all of it.
+        assert 2.9 < recorded_timeouts[0] <= 3.0
+        assert 29.0 < recorded_timeouts[-1] <= 30.0
+        assert recorded_timeouts == sorted(recorded_timeouts)
 
-    def test_slow_tactic_does_not_starve_the_next_ones(self):
-        """A slow tactic eats into the budget of the next ones, by the time it took."""
+    def test_diverging_tactic_does_not_starve_the_next_ones(self):
+        """A tactic using its whole share leaves the next ones theirs."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -802,7 +803,7 @@ class TestStepMultiTimeoutBudget:
         def fake_run(state, tac, timeout=None):
             recorded_timeouts.append(timeout)
             if len(recorded_timeouts) == 1:
-                time.sleep(0.5)  # a slow first tactic
+                time.sleep(timeout)  # a diverging first tactic, stopped at its budget
             return new_state
 
         mock_pyrocq.run = fake_run
@@ -810,12 +811,11 @@ class TestStepMultiTimeoutBudget:
             return_value=_make_complete_goals(goals=[])
         )
 
-        # 2s budget, 20 tactics: the quick ones are not capped at 2/20 = 0.1s.
+        # 2s budget, 4 tactics: a share of 0.5s each.
         lifespan_state = make_lifespan_state(pyrocq_timeout=2.0)
         lifespan_state["current_workspace"] = "/tmp"
 
-        # Use 20 tactics (the maximum allowed)
-        tactics_list = [f"tac{i}." for i in range(20)]
+        tactics_list = [f"tac{i}." for i in range(4)]
 
         with (
             patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
@@ -830,13 +830,13 @@ class TestStepMultiTimeoutBudget:
             )
 
         assert result["success"] is True
-        assert len(recorded_timeouts) == 20
-        assert 1.9 < recorded_timeouts[0] <= 2.0
-        # The second tactic gets what the slow first one left (~1.5s), far
-        # more than an equal share (0.1s).
-        assert 1.0 < recorded_timeouts[1] <= 1.55
-        assert all(0 < t <= 2.0 for t in recorded_timeouts)
-        assert recorded_timeouts == sorted(recorded_timeouts, reverse=True)
+        assert len(recorded_timeouts) == 4
+        assert 0.45 < recorded_timeouts[0] <= 0.5
+        # The second tactic still gets its share of what is left (~0.5s),
+        # not the 0.1s floor; the instant ones then leave more for the last.
+        assert 0.4 < recorded_timeouts[1] <= 0.5
+        assert recorded_timeouts[1:] == sorted(recorded_timeouts[1:])
+        assert 1.3 < recorded_timeouts[-1] <= 1.5
 
     def test_bullets_and_braces_get_a_remaining_budget_too(self):
         """pyrocq bounds any text inside Rocq: bullets and braces are not
@@ -890,7 +890,7 @@ class TestStepMultiTimeoutBudget:
 
         budgets = [c["timeout"] for c in recorded_calls]
         assert all(b is not None and 0 < b <= 30.0 for b in budgets)
-        assert budgets == sorted(budgets, reverse=True)
+        assert budgets == sorted(budgets)
 
 
 # ---------------------------------------------------------------------------
@@ -1085,3 +1085,68 @@ class TestStepMultiTimeoutForwarding:
         )
         assert captured["timeout"] == 120.0
         assert "clamped_timeout" not in result
+
+
+# ---------------------------------------------------------------------------
+# TestStepMultiFailureReason: per-tactic "reason" of a live-server failure
+# ---------------------------------------------------------------------------
+
+
+class TestStepMultiFailureReason:
+    @pytest.fixture(autouse=True)
+    def _reset_state_and_semaphore(self):
+        import rocq_mcp.server as srv
+        from rocq_mcp.interactive import _state_invalidate_all
+
+        _state_invalidate_all()
+        srv._pyrocq_semaphore = None
+        yield
+        _state_invalidate_all()
+        srv._pyrocq_semaphore = None
+
+    def test_timeout_and_rejection_are_told_apart(self):
+        import pyrocq
+        from pyrocq import RocqError
+
+        from rocq_mcp.interactive import run_step_multi
+
+        sid = add_mock_state(parent_id=None, tactic=None)
+        ok_state = _make_mock_state()
+        errors = {
+            "slow.": RocqError(pyrocq.TIMEOUT, "out of time"),
+            "bad.": RocqError(pyrocq.ROCQ_ERROR, "rejected"),
+        }
+
+        def fake_run(state, tac, timeout=None):
+            if tac in errors:
+                raise errors[tac]
+            return ok_state
+
+        mock_pyrocq = MagicMock()
+        mock_pyrocq.process.poll.return_value = None  # still alive
+        mock_pyrocq._own_pgrp = False
+        mock_pyrocq.run = fake_run
+        mock_pyrocq.complete_goals = MagicMock(
+            return_value=_make_complete_goals(goals=[])
+        )
+        lifespan_state = make_lifespan_state()
+        lifespan_state["pyrocq_client"] = mock_pyrocq
+        lifespan_state["current_workspace"] = "/tmp"
+
+        with (
+            patch("rocq_mcp.server._ensure_pyrocq", return_value=mock_pyrocq),
+            patch("rocq_mcp.server._set_workspace_if_needed"),
+        ):
+            result = asyncio.run(
+                run_step_multi(
+                    tactics=["slow.", "bad.", "auto."],
+                    lifespan_state=lifespan_state,
+                    from_state=sid,
+                )
+            )
+
+        assert "pyrocq_restarted" not in result
+        by_tactic = {e["tactic"]: e for e in result["results"]}
+        assert by_tactic["slow."]["reason"] == "timeout"
+        assert by_tactic["bad."]["reason"] == "tactic_failed"
+        assert by_tactic["auto."]["success"] is True

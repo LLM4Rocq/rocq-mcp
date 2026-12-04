@@ -3274,3 +3274,158 @@ class TestStalePyrocqCall:
         assert "stale" in outcome
         assert result["success"] is False
         assert len(_state_table) == 0
+
+
+class TestStalePyrocqCallGuards:
+    """The write paths that must not outlive their server (hunks c-g)."""
+
+    @staticmethod
+    def _in_call(ls, gen, body):
+        import contextvars
+
+        import rocq_mcp.server as server
+
+        def run():
+            server._pyrocq_call.set((ls, gen))
+            return body()
+
+        return contextvars.copy_context().run(run)
+
+    @pytest.fixture
+    def _import_env(self, tmp_path, monkeypatch):
+        import rocq_mcp.interactive as inter
+        import rocq_mcp.server as server
+
+        inter._invalidate_import_cache()
+        monkeypatch.setattr(server, "_set_workspace_if_needed", lambda *a, **k: None)
+        monkeypatch.setattr(inter, "_import_cache_file", lambda ws, key: tmp_path / key)
+        yield inter
+        inter._invalidate_import_cache()
+
+    def test_import_state_orphaned_by_restart_is_not_cached(self, _import_env):
+        import rocq_mcp.server as server
+
+        inter = _import_env
+        ls = {"pyrocq_generation": 1}
+        pyrocq = mock.MagicMock()
+
+        def restart(*a, **k):
+            ls["pyrocq_generation"] = 2
+            return mock.MagicMock(st=7)
+
+        pyrocq.get_state_at_pos.side_effect = restart
+
+        def body():
+            with pytest.raises(server.StalePyrocqCall):
+                inter._get_or_create_import_state(
+                    pyrocq, "/tmp", ["From Stdlib Require Import List."], ls
+                )
+
+        self._in_call(ls, 1, body)
+        assert inter._import_cache == {}
+
+    def test_import_state_stamped_with_generation_at_start(self, _import_env):
+        inter = _import_env
+        pyrocq = mock.MagicMock()
+
+        def invalidate(*a, **k):
+            inter._invalidate_import_cache()  # restart while the call runs
+            return mock.MagicMock(st=7)
+
+        pyrocq.get_state_at_pos.side_effect = invalidate
+        cmds = ["From Stdlib Require Import List."]
+        # Outside a call nothing raises: the entry is inserted, but it is
+        # stamped with the old generation, so it is not served.
+        inter._get_or_create_import_state(pyrocq, "/tmp", cmds, {})
+        (entry,) = inter._import_cache.values()
+        assert entry.pyrocq_generation == inter._import_cache_generation - 1
+
+        pyrocq.get_state_at_pos.side_effect = lambda *a, **k: mock.MagicMock(st=8)
+        state = inter._get_or_create_import_state(pyrocq, "/tmp", cmds, {})
+        assert state.st == 8  # the stale entry was not returned
+        (entry,) = inter._import_cache.values()
+        assert entry.pyrocq_generation == inter._import_cache_generation
+
+    def test_release_pending_skipped_when_stale(self):
+        import rocq_mcp.interactive as inter
+
+        ls = {"pyrocq_generation": 2}
+        pyrocq = mock.MagicMock()
+        inter._pending_release[:] = [mock.MagicMock(st=99)]
+        try:
+            self._in_call(ls, 1, lambda: inter.release_pending(pyrocq))
+            pyrocq.release.assert_not_called()
+            assert len(inter._pending_release) == 1
+            self._in_call(ls, 2, lambda: inter.release_pending(pyrocq))
+            pyrocq.release.assert_called_once()
+            assert inter._pending_release == []
+        finally:
+            inter._pending_release[:] = []
+
+    def test_set_workspace_marks_current(self):
+        import rocq_mcp.server as server
+
+        ls = {"current_workspace": None, "pyrocq_generation": 0}
+        pyrocq = mock.MagicMock()
+        with mock.patch.object(server, "_parse_project_flags"):
+            self._in_call(
+                ls, 0, lambda: server._set_workspace_if_needed(pyrocq, "/tmp", ls)
+            )
+        pyrocq.set_workspace.assert_called_once()
+        assert ls["current_workspace"] is not None
+
+    def test_set_workspace_stale_resets_current(self):
+        import rocq_mcp.server as server
+
+        ls = {"current_workspace": None, "pyrocq_generation": 0}
+        pyrocq = mock.MagicMock()
+
+        def restart(**kw):
+            ls["pyrocq_generation"] = 1
+            ls["current_workspace"] = None
+
+        pyrocq.set_workspace.side_effect = restart
+
+        def body():
+            with mock.patch.object(server, "_parse_project_flags"):
+                with pytest.raises(server.StalePyrocqCall):
+                    server._set_workspace_if_needed(pyrocq, "/tmp", ls)
+
+        self._in_call(ls, 0, body)
+        assert ls["current_workspace"] is None
+
+    def test_invalidate_bumps_generation_before_killing(self):
+        import rocq_mcp.server as server
+
+        ls = {"pyrocq_generation": 5, "pyrocq_client": mock.MagicMock()}
+        seen = []
+        with mock.patch.object(
+            server, "_kill_pyrocq", lambda c: seen.append(ls["pyrocq_generation"])
+        ):
+            server._invalidate_pyrocq(ls)
+        assert seen == [6]
+        assert ls["pyrocq_client"] is None
+
+    @pytest.mark.asyncio
+    async def test_run_with_pyrocq_reports_stale_call_as_crashed(self):
+        import rocq_mcp.server as srv
+
+        srv._pyrocq_semaphore = None
+        try:
+            client = mock.MagicMock()
+            client.process.poll.return_value = None
+            client._own_pgrp = False
+            ls = make_lifespan_state(pyrocq_timeout=10.0, full=True)
+            ls["pyrocq_client"] = client
+
+            def fn(pyrocq):
+                raise srv.StalePyrocqCall("restarted")
+
+            with mock.patch.object(srv, "_ensure_pyrocq", lambda s: client):
+                result = await _run_with_pyrocq(fn, ls, "rocq_check")
+        finally:
+            srv._pyrocq_semaphore = None
+        assert result["success"] is False
+        assert result["reason"] == "crashed"
+        assert result["pyrocq_restarted"] is True
+        assert "rocq_start" in result["error"]

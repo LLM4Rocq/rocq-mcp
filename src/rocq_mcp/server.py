@@ -1237,10 +1237,13 @@ def _set_workspace_if_needed(
     if lifespan_state.get("current_workspace") != ws:
         _parse_project_flags(Path(ws))
         pyrocq.set_workspace(debug=False, dir=ws)
-        lifespan_state["current_workspace"] = ws
         # An orphaned call must not leave the workspace marked as sent to
-        # the new server, which never received it (_invalidate_pyrocq bumps
-        # the generation before it resets current_workspace).
+        # the new server, which never received it.  Checked before the write
+        # (an orphan stale by now writes nothing) and after it
+        # (_invalidate_pyrocq bumps the generation before it resets
+        # current_workspace, so a write racing with it is undone here).
+        check_pyrocq_call()
+        lifespan_state["current_workspace"] = ws
         try:
             check_pyrocq_call()
         except StalePyrocqCall:

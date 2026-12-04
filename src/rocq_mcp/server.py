@@ -1089,17 +1089,17 @@ def _ensure_pyrocq(lifespan_state: dict[str, Any]) -> Any:
             _invalidate_pyrocq(lifespan_state)
         pyrocq = Pyrocq()
         pyrocq.connect()
-        # Attempt process group setup for clean kill.
-        # May fail on macOS if child already exec'd -- that's OK,
-        # os.getpgid at kill time handles it.
+        # pyrocq starts the server in a new session, so it leads its own
+        # process group, and _kill_pyrocq can kill it with its children
+        # (e.g. ocamlopt for native_compute).  Check rather than assume: the
+        # group can no longer be changed once the server has exec'd.
+        pyrocq._own_pgrp = False
         if pyrocq.process:
             try:
-                os.setpgid(pyrocq.process.pid, pyrocq.process.pid)
-                pyrocq._own_pgrp = True
+                pid = pyrocq.process.pid
+                pyrocq._own_pgrp = os.getpgid(pid) == pid
             except OSError:
-                pyrocq._own_pgrp = False
-        else:
-            pyrocq._own_pgrp = False
+                pass
         # Count *only* successful spawns so a fresh server reports
         # pyrocq_restarts=0 even if a previous spawn raised before reaching
         # this point.  The bookkeeping below is the canonical "spawn
@@ -1632,6 +1632,26 @@ _pyrocq_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "_pyrocq_deadline", default=None
 )
 
+# The lifespan state and pyrocq generation of the pyrocq call running in this
+# thread, set once _run_with_pyrocq holds the lock and the server is up.
+_pyrocq_call: contextvars.ContextVar[tuple[dict[str, Any], int] | None] = (
+    contextvars.ContextVar("_pyrocq_call", default=None)
+)
+
+
+class StalePyrocqCall(RuntimeError):
+    """The pyrocq call outlived its server (hard timeout, memory kill or
+    restart): its results belong to a dead pyrocq-server."""
+
+
+def check_pyrocq_call() -> None:
+    """Raise :class:`StalePyrocqCall` when pyrocq-server was restarted since
+    the pyrocq call running in this thread started.  Outside a call it does
+    nothing."""
+    call = _pyrocq_call.get()
+    if call is not None and call[0].get("pyrocq_generation", 0) != call[1]:
+        raise StalePyrocqCall("pyrocq-server was restarted during this call")
+
 
 def doc_budget() -> float | None:
     """The budget (seconds) to give pyrocq for checking a document in the
@@ -1769,6 +1789,9 @@ async def _run_with_pyrocq(
         _pyrocq_deadline.set(hard_start + _timeout - margin)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
+            _pyrocq_call.set(
+                (lifespan_state, lifespan_state.get("pyrocq_generation", 0))
+            )
             for hook in _pyrocq_acquire_hooks:
                 hook(pyrocq)
             return fn(pyrocq)

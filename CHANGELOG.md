@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- `rocq_check` and `rocq_step_multi` give each command the rest of the call's budget instead of an equal share: one slow command among many quick ones no longer times out ([#42](https://github.com/LLM4Rocq/rocq-mcp/issues/42)).
+- A hard timeout kills pyrocq-server's whole process group (e.g. `ocamlopt` started by `native_compute`). This needs a pyrocq that starts the server in its own session; with pyrocq 0.1.0 only the server itself is killed (#42).
+- A call orphaned by a hard timeout can no longer add a state of the killed server to the state table after the restart (#42).
+
 ## 0.4.0
 
 The interactive backend moves from pytanque / coq-lsp (`pet`) to [pyrocq](https://github.com/LLM4Rocq/pyrocq): a light Rocq document manager built on the Rocq API, supporting Rocq 9.0–9.3.

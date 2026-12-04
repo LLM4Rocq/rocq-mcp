@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -709,8 +710,8 @@ class TestStepMultiTimeoutBudget:
         yield
         cleanup()
 
-    def test_per_tactic_timeout_is_divided(self):
-        """Each tactic gets timeout/len(tactics) as its Rocq timeout."""
+    def test_per_tactic_budget_is_the_remaining_timeout(self):
+        """Each tactic gets what is left of the call's timeout, not a share."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -770,12 +771,15 @@ class TestStepMultiTimeoutBudget:
 
         assert result["success"] is True
         assert len(result["results"]) == 10
-        # 10 tactics, timeout=30 -> per_tactic_budget = max(1, int(30/10)) = 3
+        assert len(recorded_timeouts) == 10
+        # Default timeout is 30: the first tactic may use (almost) all of it.
+        assert 29.0 < recorded_timeouts[0] <= 30.0
         for t in recorded_timeouts:
-            assert t == 3, f"Expected per-tactic budget of 3, got {t}"
+            assert 0 < t <= 30.0
+        assert recorded_timeouts == sorted(recorded_timeouts, reverse=True)
 
-    def test_per_tactic_budget_is_an_equal_float_share(self):
-        """Each tactic gets timeout / len(tactics), not rounded to seconds."""
+    def test_slow_tactic_does_not_starve_the_next_ones(self):
+        """A slow tactic eats into the budget of the next ones, by the time it took."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
 
@@ -797,6 +801,8 @@ class TestStepMultiTimeoutBudget:
 
         def fake_run(state, tac, timeout=None):
             recorded_timeouts.append(timeout)
+            if len(recorded_timeouts) == 1:
+                time.sleep(0.5)  # a slow first tactic
             return new_state
 
         mock_pyrocq.run = fake_run
@@ -804,7 +810,7 @@ class TestStepMultiTimeoutBudget:
             return_value=_make_complete_goals(goals=[])
         )
 
-        # Short timeout with many tactics: 2s / 20 tactics = 0.1s each.
+        # 2s budget, 20 tactics: the quick ones are not capped at 2/20 = 0.1s.
         lifespan_state = make_lifespan_state(pyrocq_timeout=2.0)
         lifespan_state["current_workspace"] = "/tmp"
 
@@ -825,12 +831,16 @@ class TestStepMultiTimeoutBudget:
 
         assert result["success"] is True
         assert len(recorded_timeouts) == 20
-        for t in recorded_timeouts:
-            assert t == pytest.approx(0.1), f"Expected a 0.1s budget, got {t}"
+        assert 1.9 < recorded_timeouts[0] <= 2.0
+        # The second tactic gets what the slow first one left (~1.5s), far
+        # more than an equal share (0.1s).
+        assert 1.0 < recorded_timeouts[1] <= 1.55
+        assert all(0 < t <= 2.0 for t in recorded_timeouts)
+        assert recorded_timeouts == sorted(recorded_timeouts, reverse=True)
 
-    def test_bullets_and_braces_get_a_budget_too(self):
+    def test_bullets_and_braces_get_a_remaining_budget_too(self):
         """pyrocq bounds any text inside Rocq: bullets and braces are not
-        exempt from the per-tactic budget (they were with pytanque's
+        exempt from the budget (they were with pytanque's
         ``Timeout N cmd`` rewriting)."""
         from rocq_mcp.interactive import run_step_multi
         from rocq_mcp.interactive import _state_add
@@ -879,8 +889,8 @@ class TestStepMultiTimeoutBudget:
         assert len(recorded_calls) == 4
 
         budgets = [c["timeout"] for c in recorded_calls]
-        assert all(b is not None for b in budgets)
-        assert len(set(budgets)) == 1  # an equal share for each tactic
+        assert all(b is not None and 0 < b <= 30.0 for b in budgets)
+        assert budgets == sorted(budgets, reverse=True)
 
 
 # ---------------------------------------------------------------------------

@@ -3130,3 +3130,147 @@ class TestDefaultCompiler:
         assert server._default_compiler({}) == "rocq c"
         monkeypatch.setattr(server.shutil, "which", lambda n: None)
         assert server._default_compiler({}) == "coqc"
+
+
+# =========================================================================
+# _ensure_pyrocq — process group detection
+# =========================================================================
+
+
+class TestEnsurePyrocqOwnPgrp:
+    """_own_pgrp reflects whether pyrocq's server leads its own group."""
+
+    def _spawn(self, getpgid):
+        import rocq_mcp.server as server
+        from unittest.mock import MagicMock, patch
+
+        new = MagicMock()
+        new.process = MagicMock()
+        new.process.pid = 4242
+        fake_module = MagicMock()
+        fake_module.Pyrocq.return_value = new
+        ls = make_lifespan_state(full=True)
+        with (
+            patch.dict("sys.modules", {"pyrocq": fake_module}),
+            patch("os.getpgid", side_effect=getpgid),
+            patch("os.setpgid") as setpgid,
+        ):
+            server._ensure_pyrocq(ls)
+        setpgid.assert_not_called()
+        return new
+
+    def test_own_group_when_pgid_is_pid(self):
+        assert self._spawn(lambda pid: pid)._own_pgrp is True
+
+    def test_not_own_group_when_pgid_differs(self):
+        assert self._spawn(lambda pid: pid + 1)._own_pgrp is False
+
+    def test_not_own_group_on_oserror(self):
+        def boom(pid):
+            raise OSError("gone")
+
+        assert self._spawn(boom)._own_pgrp is False
+
+
+# =========================================================================
+# Stale pyrocq calls — _state_add must not register states of a dead server
+# =========================================================================
+
+
+class TestStalePyrocqCall:
+    def _add(self):
+        from types import SimpleNamespace
+
+        from rocq_mcp.interactive import _state_add
+
+        return _state_add(
+            state=SimpleNamespace(st=1, proof_finished=False, feedback=[]),
+            file="t.v",
+            theorem="t",
+            workspace="/tmp",
+            parent_id=None,
+            tactic=None,
+            step=0,
+        )
+
+    def test_outside_a_call_state_add_works(self):
+        from rocq_mcp.interactive import _state_table
+
+        sid = self._add()
+        assert sid in _state_table
+
+    def test_inside_a_call_works_until_generation_changes(self):
+        import contextvars
+
+        import rocq_mcp.server as server
+        from rocq_mcp.interactive import _state_table
+
+        ls = {"pyrocq_generation": 3}
+
+        def body():
+            server._pyrocq_call.set((ls, 3))
+            sid = self._add()
+            assert sid in _state_table
+            ls["pyrocq_generation"] = 4
+            before = dict(_state_table)
+            with pytest.raises(server.StalePyrocqCall):
+                self._add()
+            assert dict(_state_table) == before
+
+        contextvars.copy_context().run(body)
+
+    def test_race_between_the_two_checks_leaves_no_entry(self):
+        import contextvars
+
+        import rocq_mcp.server as server
+        from rocq_mcp.interactive import _state_table
+
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) > 1:
+                raise server.StalePyrocqCall("restarted")
+
+        def body():
+            with mock.patch.object(server, "check_pyrocq_call", flaky):
+                with pytest.raises(server.StalePyrocqCall):
+                    self._add()
+
+        contextvars.copy_context().run(body)
+        assert len(calls) == 2
+        assert len(_state_table) == 0
+
+    @pytest.fixture
+    def _reset_semaphore(self):
+        import rocq_mcp.server as srv
+
+        srv._pyrocq_semaphore = None
+        yield
+        srv._pyrocq_semaphore = None
+
+    @pytest.mark.asyncio
+    async def test_orphaned_worker_cannot_register_a_state(self, _reset_semaphore):
+        import rocq_mcp.server as server
+        from rocq_mcp.interactive import _state_table
+
+        mock_pyrocq = mock.MagicMock()
+        mock_pyrocq.process.poll.return_value = None
+        mock_pyrocq._own_pgrp = False
+        ls = make_lifespan_state(pyrocq_timeout=10.0, full=True)
+        ls["pyrocq_client"] = mock_pyrocq
+        outcome = {}
+
+        def fn(pyrocq):
+            server._invalidate_pyrocq(ls)  # restart while the call runs
+            try:
+                self._add()
+            except server.StalePyrocqCall as e:
+                outcome["stale"] = e
+                raise
+
+        with mock.patch.object(server, "_ensure_pyrocq", lambda s: mock_pyrocq):
+            result = await _run_with_pyrocq(fn, ls, "Test")
+        assert "stale" in outcome
+        assert result["success"] is False
+        assert len(_state_table) == 0

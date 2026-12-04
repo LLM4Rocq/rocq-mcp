@@ -14,6 +14,8 @@ Tests are grouped into:
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from tests.conftest import PYROCQ_AVAILABLE
@@ -850,8 +852,8 @@ class TestCheckMultiCommandTimeout:
         sys.modules.pop("pyrocq", None)
 
     @pytest.mark.asyncio
-    async def test_multi_command_divides_timeout(self):
-        """Multi-command run_check should divide timeout among commands."""
+    async def test_multi_command_gets_remaining_budget(self):
+        """Each command of run_check gets what is left of the call's timeout."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
 
@@ -883,6 +885,7 @@ class TestCheckMultiCommandTimeout:
 
         def fake_run(state, cmd, timeout=None):
             recorded_timeouts.append(timeout)
+            time.sleep(0.2)
             return new_state
 
         mock_pyrocq.run = fake_run
@@ -903,10 +906,15 @@ class TestCheckMultiCommandTimeout:
             )
 
         assert result["success"] is True
-        # 3 commands with 30s timeout -> each gets max(1, 30/3) = 10s
         assert len(recorded_timeouts) == 3
+        # The first command may use (almost) the whole budget, not a third.
+        assert 29.0 < recorded_timeouts[0] <= 30.0
         for t in recorded_timeouts:
-            assert t == 10, f"Expected per-command timeout of 10, got {t}"
+            assert 0 < t <= 30.0
+        # Budgets never grow and shrink by the time the commands took.
+        assert recorded_timeouts == sorted(recorded_timeouts, reverse=True)
+        assert recorded_timeouts[0] - recorded_timeouts[1] >= 0.15
+        assert recorded_timeouts[1] - recorded_timeouts[2] >= 0.15
 
 
 class TestCheckClientTimeout:

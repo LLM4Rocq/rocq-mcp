@@ -1089,17 +1089,17 @@ def _ensure_pyrocq(lifespan_state: dict[str, Any]) -> Any:
             _invalidate_pyrocq(lifespan_state)
         pyrocq = Pyrocq()
         pyrocq.connect()
-        # Attempt process group setup for clean kill.
-        # May fail on macOS if child already exec'd -- that's OK,
-        # os.getpgid at kill time handles it.
+        # pyrocq starts the server in a new session, so it leads its own
+        # process group, and _kill_pyrocq can kill it with its children
+        # (e.g. ocamlopt for native_compute).  Check rather than assume: the
+        # group can no longer be changed once the server has exec'd.
+        pyrocq._own_pgrp = False
         if pyrocq.process:
             try:
-                os.setpgid(pyrocq.process.pid, pyrocq.process.pid)
-                pyrocq._own_pgrp = True
+                pid = pyrocq.process.pid
+                pyrocq._own_pgrp = os.getpgid(pid) == pid
             except OSError:
-                pyrocq._own_pgrp = False
-        else:
-            pyrocq._own_pgrp = False
+                pass
         # Count *only* successful spawns so a fresh server reports
         # pyrocq_restarts=0 even if a previous spawn raised before reaching
         # this point.  The bookkeeping below is the canonical "spawn
@@ -1207,12 +1207,16 @@ def _invalidate_pyrocq(lifespan_state: dict[str, Any]) -> None:
     which is caught by the caller's broad exception handler and triggers
     a respawn on the next call.
     """
+    # Bump the generation first: a call still running on the old server
+    # (orphaned by a hard timeout) checks it after each write to shared
+    # state (check_pyrocq_call), so whatever it writes after this point is
+    # undone by itself, and whatever it wrote before is reset below.
+    lifespan_state["pyrocq_generation"] = lifespan_state.get("pyrocq_generation", 0) + 1
     pyrocq = lifespan_state.get("pyrocq_client")
     if pyrocq:
         _kill_pyrocq(pyrocq)
     lifespan_state["pyrocq_client"] = None
     lifespan_state["current_workspace"] = None
-    lifespan_state["pyrocq_generation"] = lifespan_state.get("pyrocq_generation", 0) + 1
     for hook in _pyrocq_invalidation_hooks:
         hook()
 
@@ -1233,7 +1237,18 @@ def _set_workspace_if_needed(
     if lifespan_state.get("current_workspace") != ws:
         _parse_project_flags(Path(ws))
         pyrocq.set_workspace(debug=False, dir=ws)
+        # An orphaned call must not leave the workspace marked as sent to
+        # the new server, which never received it.  Checked before the write
+        # (an orphan stale by now writes nothing) and after it
+        # (_invalidate_pyrocq bumps the generation before it resets
+        # current_workspace, so a write racing with it is undone here).
+        check_pyrocq_call()
         lifespan_state["current_workspace"] = ws
+        try:
+            check_pyrocq_call()
+        except StalePyrocqCall:
+            lifespan_state["current_workspace"] = None
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -1632,6 +1647,26 @@ _pyrocq_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "_pyrocq_deadline", default=None
 )
 
+# The lifespan state and pyrocq generation of the pyrocq call running in this
+# thread, set once _run_with_pyrocq holds the lock and the server is up.
+_pyrocq_call: contextvars.ContextVar[tuple[dict[str, Any], int] | None] = (
+    contextvars.ContextVar("_pyrocq_call", default=None)
+)
+
+
+class StalePyrocqCall(RuntimeError):
+    """The pyrocq call outlived its server (hard timeout, memory kill or
+    restart): its results belong to a dead pyrocq-server."""
+
+
+def check_pyrocq_call() -> None:
+    """Raise :class:`StalePyrocqCall` when pyrocq-server was restarted since
+    the pyrocq call running in this thread started.  Outside a call it does
+    nothing."""
+    call = _pyrocq_call.get()
+    if call is not None and call[0].get("pyrocq_generation", 0) != call[1]:
+        raise StalePyrocqCall("pyrocq-server was restarted during this call")
+
 
 def doc_budget() -> float | None:
     """The budget (seconds) to give pyrocq for checking a document in the
@@ -1769,6 +1804,9 @@ async def _run_with_pyrocq(
         _pyrocq_deadline.set(hard_start + _timeout - margin)
         try:
             pyrocq = _ensure_pyrocq(lifespan_state)
+            _pyrocq_call.set(
+                (lifespan_state, lifespan_state.get("pyrocq_generation", 0))
+            )
             for hook in _pyrocq_acquire_hooks:
                 hook(pyrocq)
             return fn(pyrocq)
@@ -1907,6 +1945,19 @@ async def _run_with_pyrocq(
                 error="pyrocq-server not found (PATH / PYROCQ_SERVER). Install pyrocq.",
                 auto_record=auto_record,
             )
+        except StalePyrocqCall as e:
+            # pyrocq-server was restarted under this call (e.g. a concurrent
+            # rocq_start(force_restart=True)): its states are gone.
+            resp = await _handle_pyrocq_failure(
+                lifespan_state,
+                tool,
+                reason="crashed",
+                error=f"{tool}: {e}; its states are gone. Call rocq_start again.",
+                partial_state=partial_state,
+                auto_record=auto_record,
+            )
+            resp["pyrocq_restarted"] = True
+            return resp
         except (OSError, RuntimeError, ValueError, TypeError) as e:
             return await _handle_pyrocq_failure(
                 lifespan_state,
@@ -2781,9 +2832,10 @@ async def rocq_step_multi(
             share this rocq-mcp process).
         include_warnings: If True (default), per-tactic ``feedback`` includes
             all severities.  If False, drop entries at LSP Warning severity.
-        timeout: Per-call timeout in seconds for the whole batch.  The
-            per-tactic budget is ``timeout / len(tactics)`` (subject to the
-            usual ``Timeout`` eligibility rules).  Default 0 uses
+        timeout: Per-call timeout in seconds for the whole batch.  Each
+            tactic gets an equal share of what is left (time unused by
+            quick tactics goes to the later ones); a tactic stopped at its
+            share has ``reason: "timeout"``.  Default 0 uses
             ``ROCQ_PYROCQ_TIMEOUT`` (env var, default 30).  Raise this when
             individual tactics in the batch are expensive.  Clamped to
             ``ROCQ_QUERY_TIMEOUT_CAP``

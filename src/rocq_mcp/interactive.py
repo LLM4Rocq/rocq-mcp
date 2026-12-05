@@ -233,6 +233,10 @@ def _get_or_create_import_state(
     """
     imports_key = hashlib.sha256("\n".join(import_commands).encode()).hexdigest()
     ws = str(Path(workspace).resolve())
+    # Stamp a new entry with the generation the call started with: a call
+    # orphaned by a restart must not store a state of the killed server as
+    # valid for the new one.
+    generation = _import_cache_generation
 
     cached = _import_cache.get(imports_key)
     if cached and (
@@ -264,6 +268,7 @@ def _get_or_create_import_state(
         str(cache_file), end_line, 0, timeout=_server.doc_budget()
     )
 
+    _server.check_pyrocq_call()
     if cached is not None:
         if getattr(state, "st", None) == getattr(cached.state, "st", None):
             return cached.state
@@ -279,7 +284,7 @@ def _get_or_create_import_state(
         state=state,
         imports_hash=imports_key,
         workspace=ws,
-        pyrocq_generation=_import_cache_generation,
+        pyrocq_generation=generation,
     )
 
     # Bound cache size (FIFO eviction)
@@ -397,6 +402,12 @@ def release_pending(pyrocq: Any) -> None:
     global _pending_release
     if not _pending_release:
         return
+    try:
+        _server.check_pyrocq_call()
+    except _server.StalePyrocqCall:
+        # An orphaned call: the queue now holds states of the new server,
+        # which a release on the dead client would drop unreleased.
+        return
     # This runs on the worker thread while the event loop may touch the
     # tables (LRU move_to_end, pop) or queue more states: take the queue
     # (a state queued from now on waits for the next call) and work on
@@ -447,6 +458,9 @@ def _state_add(
     child created *after* a dependency rebuild must not look fresh.
     """
     global _state_next_id
+    # A call orphaned by a hard timeout may still be running: a state of the
+    # killed server must not enter the table of its successor.
+    _server.check_pyrocq_call()
     sid = _state_next_id
     _state_next_id += 1
     parent = _state_table.get(parent_id) if parent_id is not None else None
@@ -464,6 +478,13 @@ def _state_add(
         resolved_file=resolved_file,
         vo_epoch=effective_epoch,
     )
+    # The restart may have happened between the check and the insertion
+    # (the invalidation hooks clear the table after the generation bump).
+    try:
+        _server.check_pyrocq_call()
+    except _server.StalePyrocqCall:
+        _state_table.pop(sid, None)
+        raise
     # Evict LRU entries when table exceeds max size.
     while len(_state_table) > _MAX_STATES:
         _queue_release(_state_table.popitem(last=False)[1].state)
@@ -1716,6 +1737,17 @@ async def run_start(
 # ---------------------------------------------------------------------------
 
 
+def _command_failure_reason(code: int) -> str:
+    """The ``reason`` of a command that pyrocq-server (still alive) refused."""
+    from pyrocq import TIMEOUT
+
+    if code == TIMEOUT:
+        return "timeout"  # out of the call's budget, not rejected by Rocq
+    if code == _server._PYROCQ_MEMORY_LIMIT:
+        return "memory_exhausted"
+    return "tactic_failed"
+
+
 def _run_one_check_command(
     pyrocq: Any,
     state: Any,
@@ -1724,8 +1756,6 @@ def _run_one_check_command(
     entry: _StateEntry,
     prev_state_id: int,
     command_index: int,
-    total_commands: int,
-    is_single: bool,
     timeout: float,
     include_warnings: bool,
     feedback_pairs: list[list[str]],
@@ -1751,10 +1781,8 @@ def _run_one_check_command(
 
     try:
         # pyrocq bounds the run of any text (bullets included) inside
-        # Rocq, with a float budget in seconds.
-        rocq_timeout: float | None = timeout if is_single else timeout / total_commands
-
-        new_state = pyrocq.run(state, cmd, timeout=rocq_timeout)
+        # Rocq, with a float budget in seconds: what is left of the call's.
+        new_state = pyrocq.run(state, cmd, timeout=timeout)
 
         feedback_entry: list[str] | None = None
         if total_feedback_size < _MAX_TOTAL_FEEDBACK:
@@ -1787,11 +1815,7 @@ def _run_one_check_command(
             raise
         # A command over pyrocq-server's memory limit is not rejected by
         # Rocq: say so, but keep the partial results like a tactic failure.
-        reason = (
-            "memory_exhausted"
-            if e.code == _server._PYROCQ_MEMORY_LIMIT
-            else "tactic_failed"
-        )
+        reason = _command_failure_reason(e.code)
         _server._record_error(lifespan_state, "rocq_check", e.message, reason=reason)
         failure = _build_check_failure_dict(
             reason=reason,
@@ -1956,7 +1980,6 @@ async def run_check(
         if timeout is not None and timeout > 0
         else lifespan_state["pyrocq_timeout"]
     )
-    is_single = len(commands) == 1
 
     # Track progress so partial work survives an asyncio-level timeout.
     partial_state: dict[str, Any] = {"commands_run": 0}
@@ -1982,6 +2005,7 @@ async def run_check(
 
         stale_warning = _check_staleness(entry_to_use, lifespan_state)
         start_time = time.monotonic()
+        deadline = start_time + _timeout
         _server._set_workspace_if_needed(pyrocq, entry_to_use.workspace, lifespan_state)
 
         state = entry_to_use.state
@@ -1997,9 +2021,9 @@ async def run_check(
                 entry=entry_to_use,
                 prev_state_id=prev_state_id,
                 command_index=i,
-                total_commands=len(commands),
-                is_single=is_single,
-                timeout=_timeout,
+                # Each command gets the rest of the budget, not a fixed share:
+                # one slow command among many quick ones must not time out.
+                timeout=max(0.1, deadline - time.monotonic()),
                 include_warnings=include_warnings,
                 feedback_pairs=feedback_pairs,
                 total_feedback_size=total_feedback_size,
@@ -2135,14 +2159,20 @@ async def run_step_multi(
         total_feedback_size = 0
 
         explored: list[Any] = []  # states of successful tactics, stored nowhere
-        for tactic in tactics:
+        deadline = time.monotonic() + _timeout
+        for i, tactic in enumerate(tactics):
             tac = tactic.strip()
             # Focus/bullet tokens ({, }, -, +, * runs) must stay bare:
             # Rocq rejects a trailing dot (e.g. "-." is a syntax error).
             if not _is_focus_token(tac) and not tac.endswith("."):
                 tac += "."
 
-            tac_rocq_timeout = _timeout / len(tactics)
+            # The tactics are alternatives: each gets an equal share of what
+            # is left, so time quick tactics leave unused goes to a slow one,
+            # but a diverging tactic cannot starve the ones after it.
+            tac_rocq_timeout = max(
+                0.1, (deadline - time.monotonic()) / (len(tactics) - i)
+            )
 
             entry_dict: dict[str, Any] = {"tactic": tac}
             try:
@@ -2186,11 +2216,7 @@ async def run_step_multi(
                 # by Coq (live RocqError, pyrocq still alive) — not a
                 # transport-level crash.
                 entry_dict["success"] = False
-                entry_dict["reason"] = (
-                    "memory_exhausted"
-                    if e.code == _server._PYROCQ_MEMORY_LIMIT
-                    else "tactic_failed"
-                )
+                entry_dict["reason"] = _command_failure_reason(e.code)
                 entry_dict["error"] = e.message
 
             partial_state["partial_results"].append(entry_dict)

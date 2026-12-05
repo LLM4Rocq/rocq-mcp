@@ -6,7 +6,7 @@
 
 - `rocq_check` gives each command the rest of the call's budget instead of an equal share: one slow command among many quick ones no longer times out ([#42](https://github.com/LLM4Rocq/rocq-mcp/issues/42)). `rocq_step_multi` gives each tactic an equal share of what is left, so time unused by quick tactics goes to slow ones while a diverging tactic cannot starve the ones after it.
 - A command or tactic stopped by pyrocq-server's budget is reported with `reason: "timeout"` (was `"tactic_failed"`).
-- A hard timeout kills pyrocq-server's whole process group (e.g. `ocamlopt` started by `native_compute`). This needs a pyrocq that starts the server in its own session; with pyrocq 0.1.0 only the server itself is killed (#42).
+- A hard timeout kills pyrocq-server's whole process group (e.g. `ocamlopt` started by `native_compute`), with [pyrocq 0.1.1](https://github.com/LLM4Rocq/pyrocq/releases/tag/0.1.1), which starts the server in its own process group (#42). Requires pyrocq 0.1.1: `opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git#0.1.1`.
 - A call orphaned by a hard timeout can no longer add a state of the killed server to the state table or the import cache, nor mark the workspace as sent to the new server (#42). A call whose server was restarted under it (e.g. by a concurrent `rocq_start(force_restart=True)`) reports `pyrocq_restarted: True`.
 
 ## 0.4.0

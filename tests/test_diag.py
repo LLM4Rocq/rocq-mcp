@@ -318,9 +318,7 @@ class TestRestartCounters:
         assert ls["pyrocq_generation"] == generation + 1
 
         _server._set_workspace_if_needed(second, str(tmp_path), ls)
-        second.set_workspace.assert_called_once_with(
-            debug=False, dir=str(tmp_path.resolve())
-        )
+        second.set_workspace.assert_called_once_with(dir=str(tmp_path.resolve()))
 
     def test_pyrocq_generation_bumps_on_invalidate(self):
         ls = _fresh_lifespan_state()
@@ -907,11 +905,8 @@ class TestExtraValidationRecording:
         """Every documented reason round-trips through ``_record_error``
         and surfaces on the ``recent_errors[]`` entry.
 
-        The expected list is enumerated explicitly (not iterated from
-        the frozenset) so a regression that *removes* a reason from
-        ``_RECENT_ERROR_REASONS`` without also removing the documented
-        contract still fails this test — i.e. the test pins the public
-        taxonomy, not just whatever the implementation happens to allow.
+        The expected list is enumerated explicitly so the test pins the
+        public taxonomy.
         """
         ls = _fresh_lifespan_state()
         expected = [
@@ -936,37 +931,6 @@ class TestExtraValidationRecording:
         snap = _build_diag_snapshot(ls)
         reasons = [e["reason"] for e in snap["recent_errors"]]
         assert reasons == expected
-
-    def test_record_error_rejects_unknown_reason(self):
-        """A typo'd reason must trip the assertion at write time so it
-        cannot silently appear in rocq_diag output and break agent
-        dispatch logic.  Mirrors _VALID_STATE_CAPTURE_STATUSES."""
-        ls = _fresh_lifespan_state()
-        with pytest.raises(AssertionError, match="unknown error reason"):
-            _record_error(ls, "tool_x", "msg", reason="totally_made_up")
-
-    def test_documented_reason_set_matches_expected(self):
-        """``_RECENT_ERROR_REASONS`` must equal the documented set —
-        not a superset (silently broadens the contract) or a subset
-        (silently narrows it).  Independent of any test that iterates
-        the frozenset (which would tautologically cover whatever's in
-        it)."""
-        assert _server._RECENT_ERROR_REASONS == frozenset(
-            {
-                "timeout",
-                "crashed",
-                "memory_exhausted",
-                "lock_contended",
-                "unavailable",
-                "validation",
-                "not_found",
-                "rocq_error",
-                "tactic_failed",
-                "compile_error",
-                "axiom_dependency",
-                "type_mismatch",
-            }
-        )
 
 
 # ---------------------------------------------------------------------------

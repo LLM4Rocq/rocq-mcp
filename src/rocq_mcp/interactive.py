@@ -23,13 +23,11 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
-import tempfile
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 try:
     from pyrocq import RocqError as _RocqError
@@ -38,6 +36,12 @@ except ImportError:  # pragma: no cover - pyrocq optional
     _RocqError = None  # type: ignore[assignment, misc]
     _THEOREM_NOT_FOUND = -32006
 
+from rocq_mcp.diagnosis import (
+    error_span,
+    interrupted_at,
+    excerpt,
+    read_text,
+)
 from rocq_mcp.verify import _check_forbidden_commands
 
 # Imports from server.py — these are all defined before server.py imports
@@ -48,7 +52,10 @@ from rocq_mcp.verify import _check_forbidden_commands
 import rocq_mcp.server as _server
 
 # _split_rocq_sentences is in compile — import directly (no cycle).
-from rocq_mcp.compile import _split_rocq_sentences, _is_focus_token
+from rocq_mcp.compile import (
+    _is_focus_token,
+    _split_rocq_sentences,
+)
 
 # ---------------------------------------------------------------------------
 # Goal formatting helper (shared by run_check, run_step_multi)
@@ -365,12 +372,6 @@ class _StateEntry:
     proof_finished: bool = False
     file_mtime: float | None = None  # mtime at session creation
     resolved_file: str | None = None  # absolute path for staleness check
-    # Workspace .vo epoch when this session's environment was established
-    # (inherited from the parent state so the whole lineage shares the root's
-    # value).  Compared against the current epoch to detect a dependency .vo
-    # rebuilt under a held session (see _check_staleness).  None for states
-    # created without a lifespan_state (e.g. some tests).
-    vo_epoch: int | None = None
     # Wall-clock timestamp; used by rocq_diag for age.
     created_at: float = field(default_factory=time.time)
 
@@ -448,23 +449,14 @@ def _state_add(
     *,
     file_mtime: float | None = None,
     resolved_file: str | None = None,
-    vo_epoch: int | None = None,
 ) -> int:
-    """Add a state to the table and return its integer ID.
-
-    *vo_epoch* stamps the workspace .vo epoch at session start.  A child
-    state (``parent_id`` present in the table) inherits its parent's epoch so
-    the whole lineage reflects when the root's environment was loaded — a
-    child created *after* a dependency rebuild must not look fresh.
-    """
+    """Add a state to the table and return its integer ID."""
     global _state_next_id
     # A call orphaned by a hard timeout may still be running: a state of the
     # killed server must not enter the table of its successor.
     _server.check_pyrocq_call()
     sid = _state_next_id
     _state_next_id += 1
-    parent = _state_table.get(parent_id) if parent_id is not None else None
-    effective_epoch = parent.vo_epoch if parent is not None else vo_epoch
     _state_table[sid] = _StateEntry(
         state=state,
         file=file,
@@ -476,7 +468,6 @@ def _state_add(
         proof_finished=getattr(state, "proof_finished", False),
         file_mtime=file_mtime,
         resolved_file=resolved_file,
-        vo_epoch=effective_epoch,
     )
     # The restart may have happened between the check and the insertion
     # (the invalidation hooks clear the table after the generation bump).
@@ -557,20 +548,34 @@ def _resolve_check_base_state(
     return entry, from_state, None
 
 
-def _check_staleness(
-    entry: _StateEntry, lifespan_state: dict[str, Any] | None = None
-) -> str | None:
+def _stale_libraries_warning(stale: list[Any]) -> str:
+    def when(path: str) -> str:
+        try:
+            return time.strftime("%H:%M:%S", time.localtime(os.path.getmtime(path)))
+        except OSError:
+            return "removed"
+
+    shown = ", ".join(f"{x.library} ({when(x.file)})" for x in stale[:5])
+    more = f" and {len(stale) - 5} more" if len(stale) > 5 else ""
+    return (
+        f"Libraries this state loaded changed on disk since: {shown}{more}. "
+        f"The state still uses the old versions, so 'proof_finished' here "
+        f"can diverge from a clean compile. Use rocq_start for a fresh "
+        f"session."
+    )
+
+
+def _check_staleness(entry: _StateEntry, pyrocq: Any = None) -> str | None:
     """Check whether a held state's environment may be stale.
 
-    Two independent signals, checked in order:
+    Two signals, checked in order:
 
     1. The state's own backing ``.v`` file changed on disk since session
        start (or became inaccessible).
-    2. A *dependency* ``.vo`` in the workspace was rebuilt through this server
-       since the session's environment was established — a held ``state_id``
-       freezes the loaded libraries, so ``proof_finished`` on such a state
-       can diverge from a clean compile.  Detected via the per-workspace
-       ``.vo`` epoch; requires *lifespan_state*.
+    2. A *dependency* ``.vo`` the state loaded was rebuilt — a held
+       ``state_id`` freezes the loaded libraries, so ``proof_finished`` on
+       such a state can diverge from a clean compile.  pyrocq-server names
+       them (``stale_libraries``), whoever rebuilt them.
 
     Returns a warning message on the first hit, or None if fresh.  Preamble
     states (no backing file) skip check 1 but are still covered by check 2.
@@ -590,18 +595,10 @@ def _check_staleness(
                 f"The proof state may be stale. "
                 f"Use rocq_start to begin a fresh session."
             )
-    if (
-        lifespan_state is not None
-        and entry.vo_epoch is not None
-        and entry.workspace
-        and _server._current_vo_epoch(lifespan_state, entry.workspace) > entry.vo_epoch
-    ):
-        return (
-            f"A dependency .vo in workspace '{entry.workspace}' was rebuilt "
-            f"since this session started, so its held environment may be stale "
-            f"and 'proof_finished' here can diverge from a clean compile. "
-            f"Re-verify with rocq_compile_file, or rocq_start for a fresh session."
-        )
+    if pyrocq is not None:
+        stale = list(pyrocq.stale_libraries(entry.state))
+        if stale:
+            return _stale_libraries_warning(stale)
     return None
 
 
@@ -773,7 +770,7 @@ async def run_query(
             # symbols against the new file's environment.  Surface a
             # warning so the agent knows the state may not match the
             # source they're reading.
-            stale_warning = _check_staleness(entry, lifespan_state)
+            stale_warning = _check_staleness(entry, pyrocq)
         elif file:
             try:
                 state = _get_file_end_state(pyrocq, file, workspace, lifespan_state)
@@ -846,17 +843,39 @@ async def run_query(
 # Tool: rocq_assumptions
 # ---------------------------------------------------------------------------
 
-# Matches Coq's per-file opaque-proof loader notices, one per line.  Stripped
-# from ``raw_output`` before parse so the response is dominated by the actual
-# ``Print Assumptions`` answer rather than the loader preamble.  Coq emits at
-# least two suffix shapes after the literal prefix: ``for <module>`` (older
-# builds) and ``: <module>`` (current).  Matching the prefix only — without
-# requiring a specific delimiter — covers both; safe because no real Coq
-# identifier can start with these words (identifiers disallow whitespace).
-_OPAQUE_FETCH_NOTICE_RE = re.compile(
-    r"^Fetching opaque proofs from disk[^\n]*\n",
-    re.MULTILINE,
-)
+
+async def _fetch_assumptions(
+    *,
+    name: str,
+    file: str,
+    workspace: str,
+    lifespan_state: dict[str, Any],
+    timeout: float | None,
+) -> dict[str, Any]:
+    """``pyrocq.assumptions`` of *name* in the state at the end of *file*:
+    ``{"success": True, "assumptions": [...]}`` or a failure dict (not
+    recorded: the caller classifies it)."""
+
+    def _do_assumptions(pyrocq: Any) -> dict[str, Any]:
+        try:
+            state = _get_file_end_state(pyrocq, file, workspace, lifespan_state)
+        except (ValueError, FileNotFoundError) as e:
+            return _server._fail(lifespan_state, "rocq_assumptions", str(e))
+        try:
+            items = pyrocq.assumptions(state, name, timeout=_server.doc_budget())
+        except BaseException:
+            _queue_release(state)
+            raise
+        _release_now(pyrocq, [state])
+        return {"success": True, "assumptions": items}
+
+    return await _server._run_with_pyrocq(
+        _do_assumptions,
+        lifespan_state,
+        "rocq_assumptions",
+        timeout=timeout,
+        auto_record=False,
+    )
 
 
 async def run_assumptions(
@@ -869,30 +888,20 @@ async def run_assumptions(
 ) -> dict[str, Any]:
     """Core implementation of rocq_assumptions (testable without FastMCP Context).
 
-    Runs ``Print Assumptions <name>.`` via :func:`run_query` in file mode
-    and returns the parsed assumption list verbatim.  No classification —
-    the agent decides what's safe to trust.  For an axiom-policy *verdict*
-    (accept standard mathematical axioms, reject custom ones) prefer
-    ``rocq_verify``; this tool is pure introspection.
-
-    The *file* parameter is required — it provides the ``.v`` file where the
-    theorem is defined, so the query runs in a context where all definitions
-    from that file are in scope.  This eliminates shadowing ambiguity that
-    plagued the old preamble-based approach.
+    Asks pyrocq for the structured assumptions of *name* in the state at the
+    end of *file* (all its definitions in scope) and classifies them
+    (:func:`~rocq_mcp.verify.classify_assumptions`).
 
     Returns a dict containing:
 
-        * ``success``           — bool.
-        * ``theorem``           — the cleaned theorem name.
-        * ``assumptions``       — list[str] of ``"name : type"`` pairs from
-          ``Print Assumptions``.  Empty when the theorem is closed.
-        * ``raw_output``        — raw ``Print Assumptions`` output with
-          ``Fetching opaque proofs from disk ...`` loader notices stripped
-          (Coq emits either a ``for <module>`` or ``: <module>`` suffix;
-          both are filtered).  Those are Coq's per-file load notices,
-          not part of the assumptions answer.
+        * ``success``           -- bool.
+        * ``theorem``           -- the cleaned theorem name.
+        * ``assumptions``       -- ``"name : type"`` strings, kernel (fully
+          qualified) names; empty when the theorem is closed.
+        * ``admitted``, ``classical_axioms``, ``untrusted`` -- the same
+          entries by trust class.
     """
-    from rocq_mcp.verify import _parse_assumptions_raw, is_rocq_qualified_name
+    from rocq_mcp.verify import classify_assumptions, is_rocq_qualified_name
 
     # Validate file parameter
     if not file or not file.strip():
@@ -916,20 +925,14 @@ async def run_assumptions(
             ),
         )
 
-    # auto_record=False lets us classify the failure once at the
-    # rocq_assumptions layer below: a typo against a valid file becomes
-    # ``not_found``; everything else inherits the underlying reason but
-    # under our tool name.  Without this, _run_with_pyrocq would push the
-    # generic ``rocq_query/crashed`` first and we'd have to pop-and-
-    # re-push to fix the attribution.
-    query_result = await run_query(
-        command=f"Print Assumptions {clean_name}.",
-        preamble="",
+    # The failure is classified once, below: a typo against a valid file
+    # becomes ``not_found``; everything else keeps its reason.
+    query_result = await _fetch_assumptions(
+        name=clean_name,
+        file=file,
         workspace=workspace,
         lifespan_state=lifespan_state,
-        file=file,
         timeout=timeout,
-        auto_record=False,
     )
     if not query_result.get("success"):
         # Best-effort enrichment: attach the file's symbol list so the
@@ -943,17 +946,17 @@ async def run_assumptions(
         # (typically a Rocq "Reference X not found" from a typo'd name) is
         # exactly the case the enrichment exists to help with.
         reason = query_result.get("reason")
-        is_transport_failure = reason in _TRANSPORT_FAILURE_REASONS
+        is_transport_failure = reason in _server._PYROCQ_SIDE_FAILURE_REASONS
         retagged_not_found = False
         if "available_in_file" not in query_result and not is_transport_failure:
-            result = await _fetch_available_in_file(
+            fields = await _fetch_available_in_file(
                 file=file,
                 workspace=workspace,
                 lifespan_state=lifespan_state,
                 tool="rocq_assumptions",
             )
-            _attach_available_in_file(query_result, result)
-            if result.names:
+            query_result.update(fields)
+            if fields:
                 # Non-empty names means the file IS valid; the failure
                 # was about the requested name (a typo).  Re-tag as
                 # ``not_found`` so ``rocq_diag`` reports it correctly
@@ -977,34 +980,12 @@ async def run_assumptions(
             )
         return query_result
 
-    # Strip the opaque-proof loader notices that Coq emits before the
-    # actual ``Print Assumptions`` output.  On mathcomp-flavored proofs
-    # they can outweigh the answer 20:1 ("Fetching opaque proofs from disk
-    # for mathcomp.X..." × dozens of files), pushing the Axioms: block
-    # past response-truncation thresholds.  Pure cosmetic strip; the lines
-    # are Notice-level feedback, never part of the assumptions list.
-    raw_output = _OPAQUE_FETCH_NOTICE_RE.sub("", query_result["output"])
-    try:
-        pairs = _parse_assumptions_raw(raw_output)
-    except Exception as e:
-        # Parser blew up on Print Assumptions output we didn't expect
-        # (future Rocq format change, unusual identifier shape, …).
-        # Tag as "crashed" because the failure is below our layer; the
-        # alternatives (validation, not_found) don't fit — this isn't
-        # user input that failed validation.
-        msg = f"Failed to parse assumptions output: {e}"
-        _server._record_error(lifespan_state, "rocq_assumptions", msg, reason="crashed")
-        return {
-            "success": False,
-            "reason": "crashed",
-            "error": msg,
-            "raw_output": raw_output,
-        }
+    items = query_result["assumptions"]
     return {
         "success": True,
         "theorem": clean_name,
-        "assumptions": [f"{name} : {ty}" for name, ty in pairs],
-        "raw_output": raw_output,
+        "assumptions": [f"{a.name} : {a.ty}" if a.ty else a.name for a in items],
+        **classify_assumptions(items),
     }
 
 
@@ -1013,304 +994,60 @@ async def run_assumptions(
 # ---------------------------------------------------------------------------
 
 
-def _format_toc_elements(elements: list[Any], indent: int = 1) -> list[str]:
-    """Recursively format TocElement tree into indented text lines."""
+def _format_toc_elements(elements: list[Any]) -> list[str]:
+    """One indented line per declaration, its children (constructors,
+    fields) one level deeper."""
     lines: list[str] = []
-    prefix = "  " * indent
     for elem in elements:
-        name = elem.name.v if elem.name else None
-        if name is None:
-            # Skip unnamed elements but still recurse into children
-            if elem.children:
-                lines.extend(_format_toc_elements(elem.children, indent))
-            continue
-        line_no = elem.range.start.line if elem.range else "?"
-        lines.append(f"{prefix}{elem.detail} {name} (line {line_no})")
-        if elem.children:
-            lines.extend(_format_toc_elements(elem.children, indent + 1))
+        lines.append(f"  {elem.detail} {elem.name} (line {elem.range.start.line})")
+        lines.extend(
+            f"    {c.detail} {c.name} (line {c.range.start.line})"
+            for c in elem.children
+        )
     return lines
 
 
 # ---------------------------------------------------------------------------
-# TOC name cache (used by `available_in_file` enrichment on not-found failures)
+# ``available_in_file``: the file's names, attached to a not-found failure
 # ---------------------------------------------------------------------------
 
-# Cache for ``pyrocq.toc`` name lists keyed by ``(resolved_file, mtime)``.  Bounded
-# at :data:`_TOC_CACHE_MAX` entries with FIFO eviction so long sessions do not
-# accumulate stale ``.v`` files.  An mtime change naturally invalidates the
-# entry (different key).  Best-effort: any error in extraction yields ``[]``
-# and no field is attached on the failure path.
-_TOC_CACHE: dict[tuple[str, float], list[str]] = {}
-_TOC_CACHE_MAX: int = 50
+_AVAILABLE_IN_FILE_CAP: int = 500
 
 
-# pyrocq.toc flattens Module hierarchy: members of `Module M.` are emitted at
-# top level with their bare name (`foo`), not the addressable qualified
-# form (`M.foo`).  We reconstruct the path by scanning the source for
-# `Module X.` / `End X.` lines and intersecting with each element's range.
-# Sections do NOT introduce a namespace qualifier in Coq, so they are
-# excluded from the prefix.  Module Type DOES qualify members.
-_MODULE_OPEN_RE = re.compile(r"^\s*Module\s+(?:Type\s+)?([A-Z][A-Za-z0-9_']*)\b")
-_MODULE_END_RE = re.compile(r"^\s*End\s+([A-Z][A-Za-z0-9_']*)\s*\.")
-
-
-def _scan_module_regions(source: str) -> list[tuple[int, int, str]]:
-    """Return ``(start_line, end_line, name)`` for each Module/Module Type
-    block in *source*.  Lines are 0-based to match pyrocq-server ranges.
-
-    Comment- and string-safe via :func:`verify._neutralize_for_regex`
-    (length-preserving so line numbers survive).  A region is emitted
-    only when a matching ``End <Name>.`` is seen.
-
-    Declarative one-liners (``Module M : MT.``, ``Module M := SomeMod.``)
-    have no body and no closing ``End``.  The opener regex matches them
-    indistinguishably from a real opener, so they get pushed onto the
-    stack.  When a later ``End <Outer>.`` fires we scan the stack
-    top-down for the matching name and pop everything down to and
-    including it — discarding the intervening one-liner pushes.  Without
-    this, an inner declarative one-liner would silently corrupt the
-    parent's qualifier (the audit reproducer was
-    ``Module Outer. Module M : MT. Module Sibling. … End Sibling. End Outer.``
-    where ``Outer`` was being dropped from regions and ``Sibling.x``
-    would be qualified bare instead of as ``Outer.Sibling.x``).
-    """
-    from rocq_mcp.verify import _neutralize_for_regex
-
-    cleaned = _neutralize_for_regex(source)
-    open_stack: list[tuple[int, str]] = []
-    regions: list[tuple[int, int, str]] = []
-    for i, line in enumerate(cleaned.split("\n")):
-        m = _MODULE_OPEN_RE.match(line)
-        if m:
-            open_stack.append((i, m.group(1)))
-            continue
-        e = _MODULE_END_RE.match(line)
-        if not (e and open_stack):
-            continue
-        target = e.group(1)
-        for j in range(len(open_stack) - 1, -1, -1):
-            if open_stack[j][1] == target:
-                top_line, _ = open_stack[j]
-                del open_stack[j:]
-                regions.append((top_line, i, target))
-                break
-    return regions
-
-
-def _module_prefix_for_line(regions: list[tuple[int, int, str]], line: int) -> str:
-    """Return the dot-prefix for an element at *line* (0-based).
-
-    For nested ``Module Outer. Module Inner. … End Inner. End Outer.``,
-    a definition inside ``Inner`` returns ``"Outer.Inner."``.  Returns
-    the empty string when *line* is outside every region.
-    """
-    enclosing = [(s, name) for (s, e, name) in regions if s < line < e]
-    if not enclosing:
-        return ""
-    enclosing.sort(key=lambda r: r[0])
-    return ".".join(name for _, name in enclosing) + "."
-
-
-def _collect_toc_names(toc_result: Any, source: str = "") -> list[str]:
-    """Flatten a ``pyrocq.toc`` tree into a list of addressable definition names.
-
-    ``pyrocq.toc`` returns ``list[(section_name, list[TocElement])]``; each
-    element has ``elem.name.v`` (the identifier) plus optional nested
-    ``children``.
-
-    Filters Notation/Infix entries: their ``name.v`` is a syntax key
-    like ``"x + y"``, useless as a ``name=`` argument to subsequent
-    calls.
-
-    When *source* is provided, qualifies Module members by prefixing
-    them with the enclosing path (``foo`` → ``Outer.Inner.foo``).  Pyrocq
-    flattens Module structure away in its own output; we reconstruct
-    it from the source using element line ranges.  Without *source*,
-    returns bare names (callers like the unit tests pass mocked
-    elements with no real source attached).
-    """
+def _available_in_file_fields(toc_result: list[Any]) -> dict[str, Any]:
+    """Recovery fields from a ``pyrocq.toc`` result: the names it declares,
+    unqualified, in file order, without duplicates, capped.  The only place
+    that reads the toc for this purpose."""
     from rocq_mcp.verify import _NOTATION_DETAILS
 
-    regions = _scan_module_regions(source) if source else []
-    names: list[str] = []
-
-    def _walk(elements: list[Any]) -> None:
-        for elem in elements:
-            detail = getattr(elem, "detail", "") or ""
-            if detail in _NOTATION_DETAILS:
-                continue
-            name = elem.name.v if elem.name else None
-            if name:
-                prefix = ""
-                if regions and elem.range is not None:
-                    prefix = _module_prefix_for_line(regions, elem.range.start.line)
-                names.append(f"{prefix}{name}")
-            if elem.children:
-                _walk(elem.children)
-
-    if toc_result:
-        for _section_name, elements in toc_result:
-            _walk(elements)
-    return names
-
-
-def _toc_names_cached(pyrocq: Any, resolved_file: str) -> list[str]:
-    """Return sorted addressable names in ``resolved_file`` via ``pyrocq.toc``,
-    cached by ``(file, mtime)``.
-
-    Returns an empty list on any error (best-effort enrichment) and does
-    *not* cache the failure — a transient pyrocq hiccup should not poison
-    the cache for the rest of the session.  Bounded to
-    :data:`_TOC_CACHE_MAX` entries with FIFO eviction on success.
-    """
-    try:
-        mtime = os.path.getmtime(resolved_file)
-    except OSError:
-        return []
-    key = (resolved_file, mtime)
-    if key in _TOC_CACHE:
-        return _TOC_CACHE[key]
-    try:
-        toc_result = pyrocq.toc(resolved_file, timeout=_server.doc_budget())
-        try:
-            source = Path(resolved_file).read_text()
-        except OSError:
-            source = ""
-        names = sorted(_collect_toc_names(toc_result, source=source))
-    except Exception:
-        # Do not cache failures: caller will retry next time.
-        return []
-    if len(_TOC_CACHE) >= _TOC_CACHE_MAX:
-        # Evict the oldest (insertion-order).
-        _TOC_CACHE.pop(next(iter(_TOC_CACHE)))
-    _TOC_CACHE[key] = names
-    return names
-
-
-_DEFAULT_TOC_LIMIT: int = 500
-
-
-# Reasons that indicate the pyrocq itself is stressed/dead.  When
-# ``run_query`` failed for one of these, the ``available_in_file``
-# enrichment skips the extra ``pyrocq.toc`` call: the failure was not
-# about the requested name and the pyrocq should not be hammered further.
-#
-# A Rocq error on a live server is ``"rocq_error"``, not listed here:
-# enrichment IS useful for it.
-#
-# This set is a strict subset of :data:`server._RECENT_ERROR_REASONS`
-# (the larger set also includes validation-only and tool-specific
-# values like ``"not_found"`` / ``"tactic_failed"``).  Derived from the
-# shared :data:`server._PYROCQ_SIDE_FAILURE_REASONS` so the intersection
-# invariant across the three reason-sets in the codebase cannot drift
-# silently — the assertion below catches a new pyrocq-side failure mode
-# added on one side without a matching update on the other at import,
-# not on the next operational incident.
-_TRANSPORT_FAILURE_REASONS: frozenset[str] = _server._PYROCQ_SIDE_FAILURE_REASONS
-
-assert _TRANSPORT_FAILURE_REASONS <= _server._RECENT_ERROR_REASONS, (
-    f"_TRANSPORT_FAILURE_REASONS must be a subset of "
-    f"_RECENT_ERROR_REASONS; new pyrocq-side reasons added to one must be "
-    f"added to the other. Offenders: "
-    f"{_TRANSPORT_FAILURE_REASONS - _server._RECENT_ERROR_REASONS}"
-)
-
-
-def _truncate_names(
-    names: list[str], limit: int = _DEFAULT_TOC_LIMIT
-) -> tuple[list[str], bool]:
-    """Cap *names* at *limit*; return ``(capped, truncated_flag)``.
-
-    Lexicographic windowing on the requested name is the wrong recovery
-    model for typos: a one-character difference at position 0 (e.g.
-    ``fool_bound`` vs ``fuel_bound``) places the window in a different
-    bucket than the target.  A simple first-N cap with a truncation
-    marker lets the agent see the whole list for typical files
-    (≤ ``limit`` definitions) and a clearly-marked prefix plus a
-    pointer to ``rocq_toc`` for pathological large files.
-    """
-    if len(names) <= limit:
-        return names, False
-    return names[:limit], True
-
-
-class _AvailableInFile(NamedTuple):
-    """Result of :func:`_fetch_available_in_file` — the capped name list,
-    a flag indicating whether ``names`` was truncated relative to the file,
-    and the total count of names found in the file before truncation.
-
-    Using a NamedTuple instead of a bare ``tuple[list[str], bool, int]``
-    eliminates positional misorder bugs at the call sites (which juggle
-    truncation-marker fields conditionally) while staying ``isinstance``-
-    compatible with plain tuples.
-    """
-
-    names: list[str]
-    truncated: bool
-    total: int
-
-
-def _attach_available_in_file(resp: dict[str, Any], result: _AvailableInFile) -> None:
-    """Add ``available_in_file*`` recovery hints to a failure response.
-
-    No-op when *result* is empty (the helper returned no names — keeps
-    the failure response unchanged).  Used by both ``run_assumptions``
-    and ``_build_theorem_start_result`` so the enrichment shape is
-    identical across the two not-found flows.
-    """
-    if not result.names:
-        return
-    resp["available_in_file"] = result.names
-    if result.truncated:
-        resp["available_in_file_truncated"] = True
-        resp["available_in_file_total"] = result.total
-        resp["available_in_file_limit"] = _DEFAULT_TOC_LIMIT
+    names = dict.fromkeys(
+        e.name for e in toc_result if e.name and e.detail not in _NOTATION_DETAILS
+    )
+    if not names:
+        return {}
+    fields: dict[str, Any] = {"available_in_file": list(names)[:_AVAILABLE_IN_FILE_CAP]}
+    if len(names) > _AVAILABLE_IN_FILE_CAP:
+        fields["available_in_file_total"] = len(names)
+    return fields
 
 
 async def _fetch_available_in_file(
-    *,
-    file: str,
-    workspace: str,
-    lifespan_state: dict[str, Any],
-    tool: str,
-) -> _AvailableInFile:
-    """Async wrapper that fetches the (capped) name list for *file*.
-
-    Resolves *file* against *workspace*, runs ``pyrocq.toc`` (cached) under
-    the pyrocq lock, and returns an :class:`_AvailableInFile` with
-    ``names``, ``truncated``, and ``total``.  On any error returns an
-    empty result (``names=[]``, ``truncated=False``, ``total=0``) —
-    this is best-effort enrichment that must never break the primary
-    failure response.
-
-    *tool* is forwarded to ``_run_with_pyrocq`` so any pyrocq-level failure
-    during the toc lookup is attributed to the calling tool in
-    ``recent_errors``.  Required (no default) because there is no
-    sensible fallback — silently mis-attributing a future caller's
-    failure to ``rocq_assumptions`` would be a bug.
-    """
+    *, file: str, workspace: str, lifespan_state: dict[str, Any], tool: str
+) -> dict[str, Any]:
+    """Best-effort ``available_in_file`` fields for *file* (``{}`` on any error)."""
     try:
         resolved = _server._resolve_file_in_workspace(file, workspace)
-    except (ValueError, FileNotFoundError, OSError):
-        return _AvailableInFile([], False, 0)
-
-    def _do_toc(pyrocq: Any) -> list[str]:
-        return _toc_names_cached(pyrocq, resolved)
-
-    try:
-        names = await _server._run_with_pyrocq(
-            _do_toc,
+        fields = await _server._run_with_pyrocq(
+            lambda pyrocq: _available_in_file_fields(
+                pyrocq.toc(resolved, timeout=_server.doc_budget())
+            ),
             lifespan_state,
             tool,
         )
     except Exception:
-        return _AvailableInFile([], False, 0)
-    if not isinstance(names, list):
-        # _run_with_pyrocq returns a failure dict on errors; treat as empty.
-        return _AvailableInFile([], False, 0)
-    total = len(names)
-    capped, truncated = _truncate_names(names)
-    return _AvailableInFile(capped, truncated, total)
+        return {}
+    # A failed pyrocq call returns its failure dict (it has "success").
+    return {} if "success" in fields else fields
 
 
 async def run_toc(
@@ -1338,9 +1075,7 @@ async def run_toc(
 
         # Format the result as readable text
         lines: list[str] = [f"File: {file}"]
-        if toc_result:
-            for _section_name, elements in toc_result:
-                lines.extend(_format_toc_elements(elements))
+        lines.extend(_format_toc_elements(toc_result))
 
         output = "\n".join(lines)
         if len(output) > _MAX_QUERY_OUTPUT:
@@ -1369,6 +1104,106 @@ async def run_toc(
         lifespan_state,
         "rocq_toc",
         timeout=timeout,
+    )
+
+
+# Errors one ``rocq_compile_file(mode="check")`` reports (the first drives
+# the state capture).
+_MAX_CHECK_ERRORS = 5
+
+
+def _check_file_response(r: Any, file: str, resolved_file: str) -> dict[str, Any]:
+    """The ``rocq_compile_file(mode="check")`` response for pyrocq's
+    ``check`` result *r* (see :func:`run_check_file`)."""
+    text = read_text(resolved_file)
+    checked = {"checked": _checked_entry(r.checked, text)}
+    upto = {"line": r.checked_upto.line, "character": r.checked_upto.character}
+    if r.diagnostics:
+        positions: list[dict[str, Any]] = []
+        blocks: list[str] = []
+        for d in r.diagnostics:
+            start, end = d.range.start, d.range.end
+            position: dict[str, Any] = {
+                "line": start.line,
+                "character": start.character,
+                "end_character": end.character,
+                "message": f"Error: {d.message}"[:500],
+            }
+            if end.line != start.line:
+                position["end_line"] = end.line
+            positions.append(position)
+            shown = excerpt(text, d.range)
+            # 1-based line as in mode="full"; the structured fields are 0-based.
+            blocks.append(
+                f"{file}, line {start.line + 1}, character {start.character}:\n"
+                + (f"  {shown}\n" if shown else "")
+                + f"Error: {d.message}"
+            )
+        return _server._fail(
+            None,
+            "rocq_compile_file",
+            "\n\n".join(blocks),
+            "compile_error",
+            error_positions=positions,
+            **checked,
+        )
+    if r.interrupted is not None:
+        where = ""
+        extra: dict[str, Any] = {}
+        if (rng := r.interrupted.range) is not None:
+            where = f" while checking line {rng.start.line + 1}"
+            extra["interrupted_at"] = interrupted_at(text, rng)
+        return _server._fail(
+            None,
+            "rocq_compile_file",
+            f"Ran out of time{where}; no error before line {upto['line'] + 1}. "
+            f"What was checked is kept: call again (with a larger timeout if "
+            f"one sentence is slow) to carry on from there.",
+            "timeout",
+            checked_upto=upto,
+            **extra,
+            **checked,
+        )
+    return {"success": True, "output": f"Checked {file}: no errors.", **checked}
+
+
+async def run_check_file(
+    file: str,
+    workspace: str,
+    timeout: float | None,
+    lifespan_state: dict[str, Any],
+) -> dict[str, Any]:
+    """Core implementation of ``rocq_compile_file(mode="check")``: check
+    *file* with pyrocq-server, reporting up to ``_MAX_CHECK_ERRORS`` errors.
+
+    pyrocq keeps what it checked: a later call checks again only from the
+    first sentence that changed (or from a ``Require`` whose ``.vo`` was
+    rebuilt).  Running out of *timeout* returns how far checking got
+    (``checked_upto``), and the next call carries on from there.  No ``.vo``
+    is written.  Returns the raw response; the caller records a failure and
+    enriches a ``compile_error`` (state capture, as in ``mode="full"``).
+    """
+    tool = "rocq_compile_file"
+    try:
+        resolved_file = _server._resolve_file_in_workspace(file, workspace)
+    except (ValueError, FileNotFoundError) as e:
+        # Recorded with every other failure by the caller (auto_record=False).
+        return _server._fail(None, tool, str(e))
+
+    def _do_check(pyrocq: Any) -> dict[str, Any]:
+        _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
+        r = pyrocq.check(
+            resolved_file, max_errors=_MAX_CHECK_ERRORS, timeout=_server.doc_budget()
+        )
+        return _check_file_response(r, file, resolved_file)
+
+    return await _server._run_with_pyrocq(
+        _do_check,
+        lifespan_state,
+        tool,
+        timeout=timeout,
+        source_file=resolved_file,
+        auto_record=False,
     )
 
 
@@ -1410,6 +1245,50 @@ def _attach_file_diagnostics(resp: dict[str, Any], state: Any) -> None:
         resp["file_diagnostics_truncated"] = len(diags)
 
 
+# A start that checked the file for at least this long reports what it
+# checked (``checked``): what the next start will not pay again.
+_CHECKED_REPORT_SECONDS: float = 1.0
+
+
+def _checked_entry(checked: Any, text: str | None) -> dict[str, Any]:
+    """``checked``: how many sentences a request checked, how long it took,
+    and the slowest ones (0-based line and text); a later request in the
+    same file, unchanged above its target, does not check them again."""
+    slowest = []
+    for x in checked.slowest:
+        entry: dict[str, Any] = {
+            "line": x.range.start.line,
+            "seconds": round(x.seconds, 2),
+        }
+        shown = excerpt(text, x.range)
+        if shown is not None:
+            entry["text"] = shown
+        slowest.append(entry)
+    return {
+        "sentences": checked.sentences,
+        "seconds": round(checked.seconds, 2),
+        "slowest": slowest,
+    }
+
+
+def _attach_checked(resp: dict[str, Any], state: Any, text: str | None) -> None:
+    """Attach ``checked`` to a start that spent at least
+    ``_CHECKED_REPORT_SECONDS`` checking the file."""
+    checked = getattr(state, "checked", None)
+    if checked is not None and checked.seconds >= _CHECKED_REPORT_SECONDS:
+        resp["checked"] = _checked_entry(checked, text)
+
+
+def _attach_skipped_proofs(resp: dict[str, Any], state: Any) -> None:
+    """Attach ``skipped_proofs``: how many proofs above the state pyrocq
+    skipped (``Qed`` proofs of lemmas, as ``rocq c -vos`` skips them).
+    Their lemmas are admitted in the session, and errors in their bodies
+    are not in ``file_diagnostics``."""
+    n = getattr(state, "skipped_proofs", 0)
+    if n > 0:
+        resp["skipped_proofs"] = n
+
+
 def _build_position_start_result(
     pyrocq: Any,
     *,
@@ -1432,7 +1311,11 @@ def _build_position_start_result(
     """
     _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
     state = pyrocq.get_state_at_pos(
-        resolved_file, line, character, timeout=_server.doc_budget()
+        resolved_file,
+        line,
+        character,
+        timeout=_server.doc_budget(),
+        skip_proofs=True,
     )
 
     file_mtime: float | None = None
@@ -1455,7 +1338,6 @@ def _build_position_start_result(
         step=0,
         file_mtime=file_mtime,
         resolved_file=tracked_file,
-        vo_epoch=_server._current_vo_epoch(lifespan_state, workspace),
     )
     goals, focus_depth = _try_get_goals_with_depth(pyrocq, state)
     result: dict[str, Any] = {
@@ -1468,6 +1350,14 @@ def _build_position_start_result(
     }
     if focus_depth is not None:
         result["focus_depth"] = focus_depth
+    text = read_text(resolved_file)
+    sentence = getattr(state, "sentence", None)
+    if sentence is not None:
+        shown = excerpt(text, sentence)
+        if shown is not None:
+            result["state_after"] = {"line": sentence.start.line, "text": shown}
+    _attach_checked(result, state, text)
+    _attach_skipped_proofs(result, state)
     _attach_file_diagnostics(result, state)
     return result
 
@@ -1484,7 +1374,12 @@ def _build_theorem_start_result(
     """Return the rocq_start-style payload for a theorem-based state."""
     _server._set_workspace_if_needed(pyrocq, workspace, lifespan_state)
     try:
-        state = pyrocq.start(resolved_file, theorem, timeout=_server.doc_budget())
+        state = pyrocq.start(
+            resolved_file,
+            theorem,
+            timeout=_server.doc_budget(),
+            skip_proofs=True,
+        )
     except Exception as e:
         # Best-effort enrichment: when pyrocq reports that ``theorem`` does
         # not exist in *file* (THEOREM_NOT_FOUND), attach the file's symbol
@@ -1501,18 +1396,19 @@ def _build_theorem_start_result(
         ):
             if not _server._pyrocq_alive(lifespan_state.get("pyrocq_client")):
                 raise
-            try:
-                all_names = _toc_names_cached(pyrocq, resolved_file)
-                capped, truncated = _truncate_names(all_names)
-                avail = _AvailableInFile(capped, truncated, len(all_names))
-            except Exception:
-                avail = _AvailableInFile([], False, 0)
             resp: dict[str, Any] = {
                 "success": False,
                 "error": e.message,
                 "reason": "not_found",
             }
-            _attach_available_in_file(resp, avail)
+            try:
+                resp.update(
+                    _available_in_file_fields(
+                        pyrocq.toc(resolved_file, timeout=_server.doc_budget())
+                    )
+                )
+            except Exception:
+                pass
             _server._record_error(
                 lifespan_state, "rocq_start", e.message, reason="not_found"
             )
@@ -1533,7 +1429,6 @@ def _build_theorem_start_result(
         step=0,
         file_mtime=file_mtime,
         resolved_file=resolved_file,
-        vo_epoch=_server._current_vo_epoch(lifespan_state, workspace),
     )
     goals, focus_depth = _try_get_goals_with_depth(pyrocq, state)
     result: dict[str, Any] = {
@@ -1546,6 +1441,8 @@ def _build_theorem_start_result(
     }
     if focus_depth is not None:
         result["focus_depth"] = focus_depth
+    _attach_checked(result, state, read_text(resolved_file))
+    _attach_skipped_proofs(result, state)
     _attach_file_diagnostics(result, state)
     return result
 
@@ -1559,10 +1456,6 @@ def _build_preamble_start_result(
 ) -> dict[str, Any]:
     """Return the rocq_start-style payload for a preamble-based state."""
     preamble_cmds = _split_rocq_sentences(preamble) if preamble.strip() else []
-    # The epoch is read before the state is obtained: the import cache asks
-    # pyrocq-server again, so the state reflects at least this epoch's .vo
-    # files.
-    vo_epoch = _server._current_vo_epoch(lifespan_state, workspace)
     import_state = _get_or_create_import_state(
         pyrocq, workspace, preamble_cmds, lifespan_state
     )
@@ -1574,7 +1467,6 @@ def _build_preamble_start_result(
         parent_id=None,
         tactic=None,
         step=0,
-        vo_epoch=vo_epoch,
     )
     return {
         "success": True,
@@ -1729,12 +1621,18 @@ async def run_start(
         lifespan_state,
         "rocq_start",
         timeout=timeout,
+        source_file=resolved_file or None,
     )
 
 
 # ---------------------------------------------------------------------------
 # Tool: rocq_check
 # ---------------------------------------------------------------------------
+
+
+def _command_error_fields(command: str, e: Any) -> dict[str, Any]:
+    """``error_span`` for a failed command, from pyrocq-server's error data."""
+    return error_span(command, e.data) if e.data is not None else {}
 
 
 def _command_failure_reason(code: int) -> str:
@@ -1762,8 +1660,12 @@ def _run_one_check_command(
     total_feedback_size: int,
     stale_warning: str | None,
     lifespan_state: dict[str, Any],
+    command_times_ms: list[int],
 ) -> tuple[Any, int, list[str] | None, dict[str, Any] | None]:
     """Run one ``run_check`` command and report its outcome.
+
+    Appends the command's run time (ms) to *command_times_ms*, whether it
+    succeeds or fails.
 
     Returns ``(new_state, new_state_id, feedback_entry, failure_dict)``.
     On success ``failure_dict`` is ``None`` and ``feedback_entry`` is
@@ -1779,10 +1681,14 @@ def _run_one_check_command(
     """
     from pyrocq import CLIENT_TIMEOUT, RocqError
 
+    started = time.monotonic()
     try:
         # pyrocq bounds the run of any text (bullets included) inside
         # Rocq, with a float budget in seconds: what is left of the call's.
-        new_state = pyrocq.run(state, cmd, timeout=timeout)
+        try:
+            new_state = pyrocq.run(state, cmd, timeout=timeout)
+        finally:
+            command_times_ms.append(int((time.monotonic() - started) * 1000))
 
         feedback_entry: list[str] | None = None
         if total_feedback_size < _MAX_TOTAL_FEEDBACK:
@@ -1800,9 +1706,6 @@ def _run_one_check_command(
             step=entry.step + command_index + 1,
             file_mtime=entry.file_mtime,
             resolved_file=entry.resolved_file,
-            # Inherit the lineage epoch (fallback if the immediate parent was
-            # evicted); _state_add still prefers the live parent's value.
-            vo_epoch=entry.vo_epoch,
         )
         return new_state, new_state_id, feedback_entry, None
     except RocqError as e:
@@ -1826,7 +1729,9 @@ def _run_one_check_command(
             goals_at_failure=_try_get_goals(pyrocq, state),
             feedback_pairs=feedback_pairs,
             stale_warning=stale_warning,
+            command_times_ms=command_times_ms,
         )
+        failure.update(_command_error_fields(cmd, e))
         return state, prev_state_id, None, failure
 
 
@@ -1840,12 +1745,14 @@ def _build_check_failure_dict(
     goals_at_failure: str | None,
     feedback_pairs: list[list[str]],
     stale_warning: str | None,
+    command_times_ms: list[int] | None = None,
 ) -> dict[str, Any]:
     """Assemble the result dict for a mid-batch ``run_check`` failure.
 
     Tags ``reason="tactic_failed"`` so the unified envelope is consistent:
     agents can programmatically distinguish "your tactic was rejected by
     Coq" from a transport-level ``"crashed"`` (pyrocq died) or ``"timeout"``.
+    ``command_times_ms`` has one entry per command run, the failed one last.
     """
     result: dict[str, Any] = {
         "success": False,
@@ -1857,6 +1764,8 @@ def _build_check_failure_dict(
         "last_valid_state_id": last_valid_state_id,
         "goals_at_failure": goals_at_failure,
     }
+    if command_times_ms:
+        result["command_times_ms"] = list(command_times_ms)
     if feedback_pairs:
         result["feedback"] = feedback_pairs
     if stale_warning:
@@ -1880,8 +1789,13 @@ def _build_check_success_dict(
     feedback_pairs: list[list[str]],
     stale_warning: str | None,
     complete: Any,
+    command_times_ms: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Assemble the result dict for a successful ``run_check`` batch."""
+    """Assemble the result dict for a successful ``run_check`` batch.
+
+    ``command_times_ms`` (one entry per command) is reported for a batch
+    of two or more commands; ``check_time_ms`` already times a single one.
+    """
     result: dict[str, Any] = {
         "success": True,
         "goals": goals_text or "No goals remaining.",
@@ -1891,6 +1805,8 @@ def _build_check_success_dict(
         "state_id": state_id,
         "from_state_id": from_state_id,
     }
+    if command_times_ms and len(command_times_ms) > 1:
+        result["command_times_ms"] = list(command_times_ms)
     if feedback_pairs:
         result["feedback"] = feedback_pairs
     if stale_warning:
@@ -2003,7 +1919,7 @@ async def run_check(
                 re_err or "Internal: state lost.",
             )
 
-        stale_warning = _check_staleness(entry_to_use, lifespan_state)
+        stale_warning = _check_staleness(entry_to_use, pyrocq)
         start_time = time.monotonic()
         deadline = start_time + _timeout
         _server._set_workspace_if_needed(pyrocq, entry_to_use.workspace, lifespan_state)
@@ -2012,6 +1928,7 @@ async def run_check(
         prev_state_id = base_state_id
         feedback_pairs: list[list[str]] = []
         total_feedback_size = 0
+        command_times_ms: list[int] = []
 
         for i, cmd in enumerate(commands):
             new_state, new_state_id, feedback_entry, failure = _run_one_check_command(
@@ -2029,6 +1946,7 @@ async def run_check(
                 total_feedback_size=total_feedback_size,
                 stale_warning=stale_warning,
                 lifespan_state=lifespan_state,
+                command_times_ms=command_times_ms,
             )
             if failure is not None:
                 return failure
@@ -2060,6 +1978,7 @@ async def run_check(
             feedback_pairs=feedback_pairs,
             stale_warning=stale_warning,
             complete=complete,
+            command_times_ms=command_times_ms,
         )
 
     # Two-tier timeout: pyrocq-server stops the commands after _timeout, the
@@ -2154,7 +2073,7 @@ async def run_step_multi(
         parent_state = entry_to_use.state
 
         # Check for file staleness (non-blocking warning)
-        stale_warning = _check_staleness(entry_to_use, lifespan_state)
+        stale_warning = _check_staleness(entry_to_use, pyrocq)
 
         total_feedback_size = 0
 
@@ -2175,8 +2094,12 @@ async def run_step_multi(
             )
 
             entry_dict: dict[str, Any] = {"tactic": tac}
+            started = time.monotonic()
             try:
-                new_state = pyrocq.run(parent_state, tac, timeout=tac_rocq_timeout)
+                try:
+                    new_state = pyrocq.run(parent_state, tac, timeout=tac_rocq_timeout)
+                finally:
+                    entry_dict["time_ms"] = int((time.monotonic() - started) * 1000)
                 explored.append(new_state)
 
                 # Collect per-tactic feedback if any.
@@ -2218,6 +2141,7 @@ async def run_step_multi(
                 entry_dict["success"] = False
                 entry_dict["reason"] = _command_failure_reason(e.code)
                 entry_dict["error"] = e.message
+                entry_dict.update(_command_error_fields(tac, e))
 
             partial_state["partial_results"].append(entry_dict)
 

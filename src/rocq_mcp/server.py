@@ -27,6 +27,8 @@ from typing import Any, Callable
 import psutil
 from fastmcp import FastMCP, Context
 from fastmcp.server.lifespan import lifespan
+from rocq_mcp import __version__
+from rocq_mcp.diagnosis import interrupted_at, read_text
 
 # ---------------------------------------------------------------------------
 # Configuration (env vars with defaults)
@@ -34,29 +36,14 @@ from fastmcp.server.lifespan import lifespan
 
 ROCQ_WORKSPACE: str = os.environ.get("ROCQ_WORKSPACE", os.getcwd())
 _ROCQ_WORKSPACE_EXPLICIT: bool = "ROCQ_WORKSPACE" in os.environ
-ROCQ_COMPILE_TIMEOUT: int = int(
-    os.environ.get("ROCQ_COMPILE_TIMEOUT")
-    # Legacy name of this variable; kept so existing configs keep working.
-    or os.environ.get("ROCQ_COQC_TIMEOUT", "60")
-)
+ROCQ_COMPILE_TIMEOUT: int = int(os.environ.get("ROCQ_COMPILE_TIMEOUT", "60"))
 ROCQ_VERIFY_TIMEOUT: int = int(os.environ.get("ROCQ_VERIFY_TIMEOUT", "120"))
 ROCQ_PYROCQ_TIMEOUT: float = float(os.environ.get("ROCQ_PYROCQ_TIMEOUT", "30"))
 ROCQ_QUERY_TIMEOUT_CAP: int = int(os.environ.get("ROCQ_QUERY_TIMEOUT_CAP", "300"))
 
 
-# Compile command (split with shlex).  Default: ``rocq c`` when the ``rocq``
-# driver exists, else the legacy ``coqc`` (a compatibility binary since the
-# Rocq renaming).
-def _default_compiler(environ: "os._Environ[str] | dict[str, str]") -> str:
-    return (
-        environ.get("ROCQ_COMPILER_BINARY")
-        # Legacy name of this variable; kept so existing configs keep working.
-        or environ.get("ROCQ_COQC_BINARY")
-        or ("rocq c" if shutil.which("rocq") else "coqc")
-    )
-
-
-ROCQ_COMPILER_BINARY: str = _default_compiler(os.environ)
+# Compile command (split with shlex).
+ROCQ_COMPILER_BINARY: str = os.environ.get("ROCQ_COMPILER_BINARY", "rocq c")
 
 
 def _compiler_argv() -> list[str]:
@@ -106,7 +93,7 @@ _PYROCQ_NOT_INSTALLED_HINT = (
 def _check_pyrocq_availability() -> str | None:
     """Return a warning when pyrocq (Python client + ``pyrocq-server``) is missing.
 
-    The interactive tools and the multi-error / state-capture enrichment on
+    The interactive tools and the state-capture enrichment on
     ``rocq_compile_file`` all route through pyrocq.  Falling back to compiler-only
     operation is a substantial reduction in capability, so the operator
     deserves an up-front signal at server boot rather than discovering it
@@ -171,16 +158,6 @@ _RECENT_ERRORS_MAX: int = 20
 # constant so rocq-mcp imports without pyrocq installed.
 _PYROCQ_MEMORY_LIMIT: int = -32007
 
-# Multi-error walker tunables for ``rocq_compile_file``.  When CAP is 0
-# the feature is disabled and no ``errors`` field is added to the
-# response.  TIMEOUT is the per-``pyrocq.run`` budget inside the walker.
-_COMPILE_MULTI_ERROR_CAP: int = int(
-    os.environ.get("ROCQ_COMPILE_MULTI_ERROR_CAP", "20")
-)
-_COMPILE_MULTI_ERROR_TIMEOUT: float = float(
-    os.environ.get("ROCQ_COMPILE_MULTI_ERROR_TIMEOUT", "5.0")
-)
-
 # When True (default) and the compiled file lives in a dune project,
 # ``rocq_compile_file`` builds via ``dune build`` so the ``.vo`` lands in
 # ``_build/default/…`` instead of shadowing the source tree; the rocq c
@@ -223,7 +200,7 @@ async def app_lifespan(server: Any) -> Any:
         remove_import_cache_files()
 
 
-mcp = FastMCP("rocq-mcp", lifespan=app_lifespan)
+mcp = FastMCP("rocq-mcp", lifespan=app_lifespan, version=__version__)
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -494,192 +471,6 @@ def _maybe_workspace_warning(
     if not (explicit or file_provided):
         return None
     return _WORKSPACE_NO_MARKER_WARNING.format(ws=workspace)
-
-
-# Advisory warning attached when ``rocq_compile_file`` rewrites ``.vo``
-# files in a workspace that has active interactive sessions.  Multi-agent
-# setups can otherwise hit confusing failures: pyrocq keeps memo-serving the
-# pre-rebuild dependency, and downstream errors look like phantom name
-# resolution / type mismatches.  Tells the affected agent to restart.
-_VO_REBUILD_WARNING = (
-    "rocq_compile_file rebuilt {n} .vo file(s) in workspace '{ws}'. "
-    "{m} interactive session(s) in this workspace may be holding stale "
-    "dependency state — call rocq_start again to refresh."
-)
-
-
-# Bound on how many .vo paths we will mtime-snapshot per call.  Cheap
-# insurance against pathological workspaces (e.g. a vendored opam switch
-# accidentally pointed at as the workspace root).  Workspaces above this
-# cap stay quiet rather than slow down every compile.
-_VO_SCAN_FILE_CAP: int = 5000
-
-
-# Directory names skipped during the .vo walk: VCS metadata and common
-# cache / build areas that won't carry interactively-loaded dependencies
-# we care about for staleness.
-_VO_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
-    {".git", ".hg", ".svn", ".cache", "__pycache__", "node_modules"}
-)
-
-
-def _snapshot_vo_mtimes(workspace: Path) -> dict[str, float] | None:
-    """Walk *workspace* for ``.vo`` files and return ``{abspath: mtime}``.
-
-    Returns ``None`` (sentinel for "unscanned") when the workspace exceeds
-    :data:`_VO_SCAN_FILE_CAP` or when the walk hits an :class:`OSError` —
-    better to stay quiet than to emit a half-truth warning.  Does not
-    follow symlinks for directory descent; prunes hidden / build / cache
-    dirs.
-
-    Uses :func:`os.scandir` so the per-file ``stat`` is served from the
-    ``DirEntry`` cache — at the file cap, that's the difference between
-    one and two syscalls per ``.vo``.
-    """
-    try:
-        ws_abs = workspace.resolve()
-    except OSError:
-        return None
-    result: dict[str, float] = {}
-    stack: list[str] = [str(ws_abs)]
-    try:
-        while stack:
-            cur = stack.pop()
-            with os.scandir(cur) as it:
-                for entry in it:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            if entry.name not in _VO_SCAN_SKIP_DIRS:
-                                stack.append(entry.path)
-                            continue
-                        if not entry.name.endswith(".vo"):
-                            continue
-                        # follow_symlinks=False keeps the DirEntry stat cache hot;
-                        # symlinked .vo files are rare in real Rocq projects.
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        # A racing rebuild may have replaced the file mid-walk;
-                        # skip rather than abort the whole scan.
-                        continue
-                    result[os.path.abspath(entry.path)] = st.st_mtime
-                    if len(result) > _VO_SCAN_FILE_CAP:
-                        return None
-    except OSError:
-        return None
-    return result
-
-
-def _diff_vo_mtimes(before: dict[str, float], after: dict[str, float]) -> list[str]:
-    """Return abspaths whose mtime changed or that are newly present.
-
-    Deletions (in ``before`` but not ``after``) are not counted: they
-    cannot make a held pyrocq session stale on their own — only rewrites
-    and new compiled artifacts can.
-    """
-    changed: list[str] = []
-    for path, mtime in after.items():
-        prev = before.get(path)
-        if prev is None or prev != mtime:
-            changed.append(path)
-    return changed
-
-
-def _count_sessions_in_workspace(workspace: Path) -> int:
-    """Number of state-table entries with a resolved file under *workspace*.
-
-    Function-body import of ``_state_table`` to avoid the circular import
-    that would land if ``server.py`` pulled ``interactive`` in at module
-    load (server defines shared infra ``interactive`` consumes).  Mirrors
-    the pattern used by ``compile_enrichment._capture_compile_error_state``.
-    """
-    from rocq_mcp.interactive import _state_table
-
-    try:
-        ws_abs = workspace.resolve()
-    except OSError:
-        return 0
-    count = 0
-    for entry in _state_table.values():
-        rf = entry.resolved_file
-        if rf is None:
-            continue
-        try:
-            rf_path = Path(rf).resolve()
-        except OSError:
-            continue
-        if _path_within(rf_path, ws_abs):
-            count += 1
-    return count
-
-
-def _maybe_vo_rebuild_warning(
-    workspace: str,
-    *,
-    before_mtimes: dict[str, float] | None,
-    after_mtimes: dict[str, float] | None,
-) -> str | None:
-    """Return an advisory warning when rebuilt .vo files coincide with
-    active interactive sessions in the same workspace.
-
-    Quiet when either snapshot is ``None`` (workspace too large to scan
-    or an I/O error during the walk), when no ``.vo`` was rewritten, or
-    when no interactive session in this workspace would be affected.
-    """
-    if before_mtimes is None or after_mtimes is None:
-        return None
-    rebuilt = _diff_vo_mtimes(before_mtimes, after_mtimes)
-    if not rebuilt:
-        return None
-    sessions = _count_sessions_in_workspace(Path(workspace))
-    if sessions == 0:
-        return None
-    return _VO_REBUILD_WARNING.format(n=len(rebuilt), m=sessions, ws=workspace)
-
-
-# ---------------------------------------------------------------------------
-# Per-workspace ".vo epoch" — read-side companion to _maybe_vo_rebuild_warning.
-# A held state_id freezes the Coq environment at creation, including any
-# dependency .vo already loaded by pyrocq-server; a later rebuild of that .vo does not
-# invalidate it, so ``proof_finished`` can diverge from a clean compile.  We
-# bump a monotonic per-workspace counter whenever a compile through this server
-# rewrites a .vo, stamp each state with the epoch at session start, and flag
-# staleness when the epoch has since advanced (see interactive._check_staleness).
-# Catches every rebuild done through this server; an external rewrite (a
-# terminal ``dune build``) is not observed.
-# ---------------------------------------------------------------------------
-
-
-def _current_vo_epoch(lifespan_state: dict[str, Any], workspace: str) -> int:
-    """Return the current .vo epoch for *workspace* (0 if never rebuilt)."""
-    try:
-        key = str(Path(workspace).resolve())
-    except OSError:
-        key = workspace
-    return lifespan_state.get("vo_epochs", {}).get(key, 0)
-
-
-def _bump_vo_epoch_if_rebuilt(
-    lifespan_state: dict[str, Any],
-    workspace: str,
-    before_mtimes: dict[str, float] | None,
-    after_mtimes: dict[str, float] | None,
-) -> None:
-    """Increment *workspace*'s .vo epoch when a compile rewrote any .vo.
-
-    No-op when either snapshot is ``None`` (workspace unscanned / too large)
-    or nothing changed.  Keyed by the resolved workspace path so it matches
-    :func:`_current_vo_epoch`.
-    """
-    if before_mtimes is None or after_mtimes is None:
-        return
-    if not _diff_vo_mtimes(before_mtimes, after_mtimes):
-        return
-    try:
-        key = str(Path(workspace).resolve())
-    except OSError:
-        key = workspace
-    epochs = lifespan_state.setdefault("vo_epochs", {})
-    epochs[key] = epochs.get(key, 0) + 1
 
 
 _DUNE_HEADER = "# Auto-generated by rocq-mcp from dune\n"
@@ -1236,7 +1027,7 @@ def _set_workspace_if_needed(
     ws = str(Path(workspace).resolve())
     if lifespan_state.get("current_workspace") != ws:
         _parse_project_flags(Path(ws))
-        pyrocq.set_workspace(debug=False, dir=ws)
+        pyrocq.set_workspace(dir=ws)
         # An orphaned call must not leave the workspace marked as sent to
         # the new server, which never received it.  Checked before the write
         # (an orphan stale by now writes nothing) and after it
@@ -1284,11 +1075,8 @@ def _merge_partial_state(resp: dict[str, Any], partial: dict[str, Any]) -> None:
 
 _RECENT_ERROR_MESSAGE_LIMIT: int = 500
 
-# Failure reasons emitted by ``_run_with_pyrocq``'s except arms — the
-# intersection of :data:`rocq_mcp.interactive._TRANSPORT_FAILURE_REASONS`
-# and the failure subset of
-# :data:`rocq_mcp.compile_enrichment._StateCaptureStatus`.  Single source
-# of truth so the three reason-sets cannot drift apart silently.
+# Failure reasons emitted by ``_run_with_pyrocq``'s except arms: the
+# pyrocq-side failures (the server is stressed or dead; not about the request).
 _PYROCQ_SIDE_FAILURE_REASONS: frozenset[str] = frozenset(
     {
         "timeout",
@@ -1298,29 +1086,6 @@ _PYROCQ_SIDE_FAILURE_REASONS: frozenset[str] = frozenset(
         "unavailable",
     }
 )
-
-# Allowed values for the ``reason`` field on ``recent_errors`` entries.
-# A superset of :data:`compile_enrichment._StateCaptureStatus`'s failure modes plus
-# ``"validation"`` for early-return validation failures, ``"not_found"``
-# for name-resolution failures (rocq_start / rocq_assumptions typos),
-# and the rocq_verify-specific reasons.
-_RECENT_ERROR_REASONS: frozenset[str] = _PYROCQ_SIDE_FAILURE_REASONS | frozenset(
-    {
-        "validation",
-        "not_found",
-        # Rocq rejected the request on a live pyrocq-server (an error in
-        # the file or the command); "crashed" means the server died.
-        "rocq_error",
-        # rocq_check mid-batch failure (a tactic was rejected by Coq).
-        "tactic_failed",
-        # rocq_verify-specific reasons (see compile.run_verify).
-        "compile_error",
-        "axiom_dependency",
-        "type_mismatch",
-    }
-)
-
-assert _PYROCQ_SIDE_FAILURE_REASONS <= _RECENT_ERROR_REASONS
 
 
 def _record_error(
@@ -1338,9 +1103,7 @@ def _record_error(
     *tool* is the canonical MCP tool name (e.g. ``"rocq_check"``) and
     matches the output schema key in ``_build_diag_snapshot``.
 
-    *reason* is one of :data:`_RECENT_ERROR_REASONS` — typically a
-    :data:`compile_enrichment._StateCaptureStatus` value for pyrocq-level failures, or
-    ``"validation"`` for early-return validation failures.
+    *reason* is one of the values documented on ``rocq_diag``.
 
     Long *message* strings are truncated to
     ``_RECENT_ERROR_MESSAGE_LIMIT`` chars + ``"..."`` to keep the
@@ -1350,16 +1113,7 @@ def _record_error(
     Tolerates ``lifespan_state is None`` (no recording) and missing
     ``recent_errors`` key (no recording) — both happen when the failing
     tool call has no MCP context.
-
-    Asserts that *reason* is in :data:`_RECENT_ERROR_REASONS`.  Without
-    this guard a typo'd reason would silently appear in ``rocq_diag``
-    output and break agent dispatch logic — mirrors
-    :data:`compile_enrichment._VALID_STATE_CAPTURE_STATUSES` which is used the same way
-    in ``compile_enrichment``.
     """
-    assert (
-        reason in _RECENT_ERROR_REASONS
-    ), f"unknown error reason {reason!r}; add it to _RECENT_ERROR_REASONS"
     if lifespan_state is None:
         return
     buf = lifespan_state.get("recent_errors")
@@ -1686,6 +1440,7 @@ async def _run_with_pyrocq(
     partial_state: dict[str, Any] | None = None,
     *,
     auto_record: bool = True,
+    source_file: str | None = None,
 ) -> Any:
     """Run *fn(pyrocq)* with the pyrocq client, handling lock/semaphore/timeout/errors.
 
@@ -1727,9 +1482,11 @@ async def _run_with_pyrocq(
     The return type is left as ``Any`` because the dict shape varies by
     failure mode (success path, ``pyrocq_restarted``-tagged crashes,
     ``partial_state`` merges, etc.) and a TypedDict would be unwieldy.
-    The ``"reason"`` key, when present on a failure, is a
-    :data:`compile_enrichment._StateCaptureStatus` (one of ``"timeout"``, ``"crashed"``,
-    ``"memory_exhausted"``, ``"lock_contended"``, ``"unavailable"``).
+    The ``"reason"`` key, when present on a failure, is one of
+    :data:`_PYROCQ_SIDE_FAILURE_REASONS` or ``"rocq_error"``.
+
+    *source_file* is the file *fn* checks, when it is a document request:
+    a timeout then carries ``interrupted_at``, the sentence being checked.
     """
     try:
         from pyrocq import CLIENT_TIMEOUT, TIMEOUT, RocqError
@@ -1871,7 +1628,7 @@ async def _run_with_pyrocq(
             if e.code == TIMEOUT:
                 # pyrocq-server ran out of the budget it was given and is
                 # still healthy: no restart, every state is kept.
-                return await _handle_pyrocq_failure(
+                failure = await _handle_pyrocq_failure(
                     lifespan_state,
                     tool,
                     reason="timeout",
@@ -1883,6 +1640,11 @@ async def _run_with_pyrocq(
                     partial_state=partial_state,
                     auto_record=auto_record,
                 )
+                if source_file and e.data is not None and e.data.range is not None:
+                    failure["interrupted_at"] = interrupted_at(
+                        read_text(source_file), e.data.range
+                    )
+                return failure
             if e.code == _PYROCQ_MEMORY_LIMIT:
                 # pyrocq-server stopped the sentence at its own memory limit
                 # and is still healthy: no restart, every state is kept.
@@ -1999,14 +1761,7 @@ from rocq_mcp.diag import (  # noqa: E402
     _build_diag_snapshot,
     _sample_pyrocq_rss_mb,
 )
-from rocq_mcp.health import (  # noqa: E402
-    build_health_snapshot,
-    compute_switch_env,
-    list_switches,
-    _detect_switch,
-    _resolve_binary,
-    _SWITCH_ENV_KEYS,
-)
+from rocq_mcp.health import build_health_snapshot  # noqa: E402
 from rocq_mcp.compile_enrichment import (  # noqa: E402
     run_compile_file_with_state,
     run_compile_with_state,
@@ -2040,10 +1795,6 @@ async def rocq_compile(
     seconds on heavy library imports).
 
     On failure, the result includes ``error_positions`` and a ``hint``.
-    When the error is a recognised configuration failure (missing
-    ``-Q``/``-R`` load path, ``.vo`` version skew) the result instead
-    carries a ``diagnostic_hint`` naming the offending library and the
-    setting to fix, and the recovery ``hint`` is omitted.
     When pyrocq-server is available in the active MCP session, the result
     also includes ``state_capture_status``:
 
@@ -2060,6 +1811,8 @@ async def rocq_compile(
         succeed; follow the original ``hint`` (typically
         ``rocq_start(file=..., line=..., character=...)``).
 
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
+
     Args:
         source: Complete Rocq (.v) file content to compile.
         workspace: Directory to use as workspace (default: ROCQ_WORKSPACE env var).
@@ -2067,9 +1820,6 @@ async def rocq_compile(
         include_warnings: If True (default), include deduplicated warnings
             before the error in the output.  Set to False to get only the
             error diagnostic, which keeps context compact.
-
-    On ``pyrocq_restarted: True`` (state-capture path crashed pyrocq), call
-    ``rocq_diag`` for memory headroom and recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_compile",
@@ -2109,7 +1859,8 @@ async def rocq_compile_file(
     timing: bool = False,
     ctx: Context = None,
 ) -> dict[str, Any]:
-    """Compile a finished .v file on disk via rocq c.
+    """Compile a finished .v file on disk via rocq c (or, with ``mode="check"``,
+    check it with the interactive backend, reporting up to 5 errors).
 
     For *scratch iteration* on a single proof, prefer the interactive tools:
 
@@ -2126,10 +1877,6 @@ async def rocq_compile_file(
     the full text through the MCP transport).
 
     On failure, the result includes ``error_positions`` and a ``hint``.
-    When the error is a recognised configuration failure (missing
-    ``-Q``/``-R`` load path, ``.vo`` version skew) the result instead
-    carries a ``diagnostic_hint`` naming the offending library and the
-    setting to fix, and the recovery ``hint`` is omitted.
     When pyrocq-server is available in the active MCP session, the result
     also includes ``state_capture_status``:
 
@@ -2145,28 +1892,6 @@ async def rocq_compile_file(
         ``"no_position"``: enrichment did not
         succeed; follow the original ``hint`` (typically
         ``rocq_start(file=..., line=..., character=...)``).
-
-    On a ``compile_error`` failure with pyrocq-server available, the result
-    may also include ``errors``: a list of per-proof errors discovered
-    by walking the file through pyrocq (one entry per failing chunk).
-    Each entry is ``{proof_name, kind, start_line, end_line, code,
-    message}``.  Complements ``error_positions`` — the latter is
-    rocq c's raw parse of the first diagnostic, while ``errors`` is
-    pyrocq's structured walk of the whole file.  The walk stops at the
-    first top-level / inter-chunk error (a broken ``Require`` /
-    ``Import`` / ``Notation``) rather than emitting the downstream
-    "reference/library not found" cascade it would otherwise poison every
-    later declaration with; errors in independent named declarations still
-    accumulate.
-    The field may be
-    *present and empty* (``errors: []``) when the walker ran but pyrocq
-    did not reproduce the compiler-reported failure — treat this as "no
-    additional errors found" rather than "no errors at all."  Absent
-    on success, when pyrocq-server is unavailable, when the walker could
-    not run, and when ``ROCQ_COMPILE_MULTI_ERROR_CAP=0`` (feature
-    disabled).  Tune via ``ROCQ_COMPILE_MULTI_ERROR_CAP`` (default 20,
-    max entries) and ``ROCQ_COMPILE_MULTI_ERROR_TIMEOUT`` (default
-    5.0s, per-``pyrocq.run`` budget inside the walker).
 
     **In a dune project** (a ``dune-project`` ancestor is found), the
     compiled ``.vo``/``.vos`` is written to dune's ``_build/default/…``
@@ -2192,17 +1917,13 @@ async def rocq_compile_file(
     the same workspace, or incremental compile loops that want to avoid
     rebuilding unchanged dependencies.
 
-    When the call rewrites ``.vo`` files in a workspace that has active
-    interactive sessions, the result also includes ``vo_rebuild_warning``:
-    a soft advisory naming the workspace and the count of potentially
-    affected sessions, with a hint to call ``rocq_start`` again to refresh
-    held dependency state.  Quiet when no ``.vo`` changed, when no
-    interactive session in this workspace exists, or when the workspace
-    exceeds ``_VO_SCAN_FILE_CAP`` (.vo paths).  Setting ``keep_vo=True``
-    makes this warning *more likely to fire* on subsequent
-    ``rocq_compile_file`` calls in the same workspace: the produced
-    ``.vo`` now persists between calls, so any later compile that
-    rewrites it is observable as a fresh mtime delta.
+    Optional fields: ``error_positions`` and ``state_capture_status`` on
+    ``reason="compile_error"`` (not when a dune build fails inside a
+    *dependency*: then a ``hint`` names the dependency to fix first, and the
+    file is in the ``error`` text); ``dune_build_warning``; ``clamped_timeout`` (``mode="check"``
+    only); ``timing`` when ``timing=True``.
+
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
 
     Args:
         file: Path to the .v file (relative to workspace).
@@ -2210,7 +1931,9 @@ async def rocq_compile_file(
             up from *file* looking for ``_RocqProject`` / ``_CoqProject`` /
             ``dune-project``; falls back to the ``ROCQ_WORKSPACE`` env var
             (default: cwd).
-        timeout: Compilation timeout in seconds (default: ROCQ_COMPILE_TIMEOUT env var).
+        timeout: Compilation timeout in seconds (default: ROCQ_COMPILE_TIMEOUT
+            env var; for ``mode="check"``, ROCQ_PYROCQ_TIMEOUT, clamped to
+            ROCQ_QUERY_TIMEOUT_CAP).
         include_warnings: If True (default), include deduplicated warnings
             before the error in the output.  Set to False to get only the
             error diagnostic, which keeps context compact.
@@ -2228,8 +1951,9 @@ async def rocq_compile_file(
             library ... (while searching for a .vos file)"`` — use
             ``mode="full" keep_vo=True`` when the sibling consumer
             expects a ``.vo``.
-        mode: Which rocq c pass to run.  ``"full"`` (default) is today's
-            behavior — rocq c fully elaborates every proof body.  ``"vos"``
+        mode: Which pass to run: ``"full"`` or ``"vos"`` (rocq c), or
+            ``"check"`` (the interactive backend, see below).  ``"full"``
+            (default) is today's behavior — rocq c fully elaborates every proof body.  ``"vos"``
             adds ``-vos`` so rocq c *skips proof bodies entirely* — it
             does NOT execute them.  ``"vos"`` is fast and catches
             missing imports, statement type errors, holes left in
@@ -2238,6 +1962,20 @@ async def rocq_compile_file(
             passes under ``"vos"``.  Use it as a cheap pre-pass during
             iteration, then run ``"full"`` for the real check.
             ``"vos"`` produces a ``.vos`` artifact rather than a ``.vo``.
+            ``"check"`` checks the file with the interactive backend
+            instead of rocq c, reporting up to 5 errors, and **keeps what it
+            checked**: the next call re-checks only from the first changed
+            sentence (or a ``Require`` whose ``.vo`` was rebuilt).  Running
+            out of ``timeout`` loses nothing: ``reason="timeout"`` carries
+            ``checked_upto`` and ``interrupted_at``; call again to carry on.
+            A success carries ``checked``.  An error carries
+            ``reason="compile_error"``, ``error`` (1-based line, as in
+            ``"full"``; several errors are listed), one ``error_positions``
+            entry (0-based) per error and the proof state at the first
+            (``state_capture_status``, ``state_id``, ``goals``,
+            ``hint``).  ``timing``, ``keep_vo`` and
+            ``include_warnings`` are ignored; no ``.vo`` is written
+            (compile with ``"full"`` before a sibling ``Require``s the file).
         timing: If True, invoke rocq c with ``-time`` and attach a
             ``timing`` field to the response with per-sentence
             diagnostics — ``{"total_sentences": int, "top_slowest":
@@ -2250,26 +1988,6 @@ async def rocq_compile_file(
             [Theorem.foo] (15.3s)."  On a successful compile,
             ``last_completed`` is the file's literal final sentence
             (not a failure marker).  Default False is zero-overhead.
-
-    The response envelope additionally carries several optional fields
-    depending on flags / failure mode: ``error_positions`` and
-    ``state_capture_status`` on ``reason="compile_error"`` (see the
-    ``state_capture_status`` paragraph above) — **except** when a dune build
-    fails inside a *dependency* rather than the requested file: that case
-    still returns ``reason="compile_error"`` but omits ``error_positions``
-    (they carry no filename and would point into the wrong file) and instead
-    carries a ``hint`` naming the dependency to fix first; read the file name
-    from the ``error`` text.  Also: ``errors`` per-declaration
-    list when ``pyrocq`` is available (see the Multi-error callout in the
-    README); ``vo_rebuild_warning`` when the call rewrites ``.vo``
-    artifacts in a workspace with active sessions; ``dune_build_warning``
-    when a dune project file could not be built by ``dune build`` and rocq c
-    was used instead (see the dune paragraph above); ``clamped_timeout``
-    when the per-call timeout was clamped by ``ROCQ_QUERY_TIMEOUT_CAP``;
-    ``timing`` when ``timing=True``.
-
-    On ``pyrocq_restarted: True`` (state-capture path crashed pyrocq), call
-    ``rocq_diag`` for memory headroom and recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_compile_file",
@@ -2277,7 +1995,9 @@ async def rocq_compile_file(
         workspace=workspace,
         file=file,
         timeout=timeout,
-        timeout_default=ROCQ_COMPILE_TIMEOUT,
+        # check mode holds the shared pyrocq lock: clamp like the other
+        # pyrocq tools (None falls back to ROCQ_PYROCQ_TIMEOUT).
+        timeout_default=None if mode == "check" else ROCQ_COMPILE_TIMEOUT,
         ctx_optional=True,
     )
     if not isinstance(resolved, tuple):
@@ -2321,15 +2041,6 @@ async def rocq_verify(
 
     Run this after rocq_compile succeeds to confirm correctness.
 
-    Args:
-        proof: The complete proof file content (including imports).
-        problem_name: The unqualified theorem name (e.g., "add_comm", not "Nat.add_comm").
-        problem_statement: The original problem file content (with Admitted/Abort).
-        workspace: Directory to use as workspace (default: ROCQ_WORKSPACE env var).
-        timeout: Verification timeout in seconds (default: ROCQ_VERIFY_TIMEOUT env var).
-        include_warnings: If True (default), include deduplicated warnings
-            before the error in the output.  Set to False for compact errors.
-
     Returns the unified envelope ``{success, error, reason, ...}``.
     On failure, ``reason`` is one of:
         - ``"validation"``: invalid identifier, oversize source, malformed input.
@@ -2343,9 +2054,16 @@ async def rocq_verify(
     On success, ``assumptions`` and ``verification_method`` describe how
     the verdict was reached (``module_m``, ``shared_defs``, ``direct``).
 
-    On ``pyrocq_restarted: True`` (Phase 2 ``rocq_query`` path crashed pyrocq
-    while extracting shared definitions), call ``rocq_diag`` for memory
-    headroom and recent error history.
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
+
+    Args:
+        proof: The complete proof file content (including imports).
+        problem_name: The unqualified theorem name (e.g., "add_comm", not "Nat.add_comm").
+        problem_statement: The original problem file content (with Admitted/Abort).
+        workspace: Directory to use as workspace (default: ROCQ_WORKSPACE env var).
+        timeout: Verification timeout in seconds (default: ROCQ_VERIFY_TIMEOUT env var).
+        include_warnings: If True (default), include deduplicated warnings
+            before the error in the output.  Set to False for compact errors.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_verify",
@@ -2442,6 +2160,8 @@ async def rocq_query(
       for pure queries — no new ``state_id`` is allocated and the
       state-table is not polluted.
 
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
+
     Args:
         command: The Rocq query command to execute.
         preamble: Optional import lines needed for the query context
@@ -2468,9 +2188,6 @@ async def rocq_query(
         from_state: A live state_id (from ``rocq_start`` / ``rocq_check`` /
             ``rocq_step_multi``) to query against.  Mutually exclusive with
             *file*.  When set, *preamble* is ignored.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_query", ctx=ctx, workspace=workspace, file=file, timeout=timeout
@@ -2506,18 +2223,30 @@ async def rocq_assumptions(
     timeout: int = 0,
     ctx: Context = None,
 ) -> dict[str, Any]:
-    """List the axioms a theorem depends on.
+    """List the axioms a theorem depends on, classified.
 
-    Runs ``Print Assumptions`` on the given theorem/lemma name and returns
-    the resulting assumption list verbatim.  No classification is performed
-    — this tool is pure introspection; the agent decides what's safe to
-    trust.  Use ``rocq_verify`` for an admit-free / sandboxed trust
-    decision on a candidate proof.
+    What ``Print Assumptions`` lists, structured: each assumption by its
+    kernel (fully qualified) name, whatever the file imports, with its type.
+    ``assumptions`` has them all as ``"name : type"`` (empty when closed
+    under the global context) and the same entries come by trust class:
+    ``admitted`` (an Admitted lemma or a Conjecture), ``classical_axioms``
+    (the standard-library axioms: classic, functional extensionality, the
+    reals, primitive integers...; matched by exact qualified name, so a
+    file's own ``Axiom classic`` is not one) and ``untrusted`` (everything
+    else: the file's own axioms, section variables, unsafe flags such as
+    ``guard``).  A closed proof has no ``admitted`` and no ``untrusted``.
+    Use ``rocq_verify`` for a sandboxed trust decision on a candidate proof.
 
     The theorem must be defined in the given file.  The tool reads the file
     to set up the full Rocq environment (imports, scopes, definitions),
     ensuring the correct theorem is resolved even when names are reused
     across sections.
+
+    Theorem not found: ``available_in_file`` lists the file's names, unqualified,
+    in file order (capped; then ``available_in_file_total`` is the full count;
+    ``rocq_toc`` has them all).
+
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
 
     Args:
         name: The theorem/lemma name to check (e.g., "add_comm").
@@ -2543,29 +2272,6 @@ async def rocq_assumptions(
             survives ``pyrocq_restarted: True``.  Set ``timeout=`` high on
             the *first* call rather than relying on a retry after
             restart.
-
-    Returns (key fields):
-        success:     bool.
-        theorem:     the cleaned theorem name.
-        assumptions: list[str] of ``"name : type"`` pairs from
-                     ``Print Assumptions``.  Empty when the theorem is closed
-                     under the global context.  ``Print Assumptions`` does
-                     not distinguish ``Admitted`` from ``Axiom`` / ``Parameter``
-                     / ``Conjecture``, so admits and user axioms appear here
-                     side-by-side.
-        raw_output:  full raw ``Print Assumptions`` output.
-
-    On theorem-not-found errors: response includes ``available_in_file:
-    list[str]`` with the file's defined names (sorted, capped — see
-    ``available_in_file_limit`` in the response when truncated).  When the
-    file has more names than the cap, ``available_in_file_truncated:
-    true``, ``available_in_file_total: <int>`` (uncapped count), and
-    ``available_in_file_limit: <int>`` (the active cap) are also
-    included; call ``rocq_toc`` for the full list.  Agents can fuzzy-
-    match the requested name against this list to recover from typos.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_assumptions",
@@ -2609,6 +2315,8 @@ async def rocq_toc(
 
     Does NOT require a rocq_start session.
 
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
+
     Args:
         file: Path to the .v file (relative to workspace).
         workspace: Workspace directory.  If omitted, auto-detected by walking
@@ -2622,9 +2330,6 @@ async def rocq_toc(
             stray large value cannot park the pyrocq lock indefinitely;
             when clamping fires the response includes ``clamped_timeout:
             <cap>`` so the caller can diagnose unexpected timeouts.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_toc", ctx=ctx, workspace=workspace, file=file, timeout=timeout
@@ -2707,12 +2412,31 @@ async def rocq_start(
     just before its first character.  To inspect goals **after** a
     tactic, point at any character of the tactic (including its
     period) or at the whitespace immediately following the period.
+    The response's ``state_after: {line, text}`` names the sentence the
+    state comes after (0-based line; absent at the start of the file).
+
+    **Cost of a start in a file.** The file is checked up to the target
+    and kept: a later start pays only from the first edit above its
+    target.  Like ``rocq c -vos``, the bodies of ``Qed`` proofs of lemmas
+    above the target are skipped (``skipped_proofs`` counts them): the
+    lemmas are admitted, and errors in those bodies are not in
+    ``file_diagnostics`` (``rocq_compile_file`` finds them).  A start that
+    spent 1s or more carries ``checked: {sentences, seconds, slowest}``
+    (the slowest sentences); one that ran out of time carries
+    ``interrupted_at: {line, character, text}`` (the sentence being
+    checked), and what was checked is kept for the retry.
 
     **Important:** The interactive session reads the file at start time and
     does not track subsequent edits. If another process or agent modifies the
     file while a session is active, the proof state becomes stale and tactics
     may fail or produce wrong results. To avoid this, work on a **copy** of
     the file for interactive proving, or restart the session after edits.
+
+    Theorem not found: ``available_in_file`` lists the file's names, unqualified,
+    in file order (capped; then ``available_in_file_total`` is the full count;
+    ``rocq_toc`` has them all).
+
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
 
     Args:
         file: Path to the .v file (relative to workspace).
@@ -2745,18 +2469,6 @@ async def rocq_start(
             large value cannot park the pyrocq lock indefinitely; when
             clamping fires the response includes ``clamped_timeout:
             <cap>`` so the caller can diagnose unexpected timeouts.
-
-    On theorem-not-found errors: response includes ``available_in_file:
-    list[str]`` with the file's defined names (sorted, capped — see
-    ``available_in_file_limit`` in the response when truncated).  When the
-    file has more names than the cap, ``available_in_file_truncated:
-    true``, ``available_in_file_total: <int>`` (uncapped count), and
-    ``available_in_file_limit: <int>`` (the active cap) are also
-    included; call ``rocq_toc`` for the full list.  Agents can fuzzy-
-    match the requested name against this list to recover from typos.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
     resolved = _resolve_tool_envelope(
         tool="rocq_start", ctx=ctx, workspace=workspace, file=file, timeout=timeout
@@ -2812,16 +2524,21 @@ async def rocq_step_multi(
       tactics=["destruct n.", "induction n.", "case_eq n."]
 
     Each result entry includes a ``feedback`` field (truncated string)
-    when the tactic produces visible output (e.g., ``Print``, ``Search``).
+    when the tactic produces visible output (e.g., ``Print``, ``Search``),
+    and ``time_ms``, how long the tactic ran (a slow failure and a quick
+    one call for different fixes).
     Each *successful* entry also carries a ``focus_depth`` field — how
     many ``{...}`` / bullet focus frames that tactic leaves open above
-    the goal (0 at the top level).
+    the goal (0 at the top level).  Failed entries
+    carry ``error_span``, as in ``rocq_check``.
 
     **Canonical exploration pattern:** if the first few steps of a proof
     are a confident prefix, advance with ``rocq_check`` first and pass
     the resulting ``state_id`` as ``from_state`` here — don't repeat the
     prefix inside every entry of ``tactics``.  See README
     "Recommended usage patterns → Multi-tactic exploration".
+
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
 
     Args:
         tactics: List of tactics to try (max 20).
@@ -2843,9 +2560,6 @@ async def rocq_step_multi(
             lock indefinitely; when clamping fires the response includes
             ``clamped_timeout: <cap>`` so the caller can diagnose
             unexpected timeouts.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
     if ctx is None:
         return _no_ctx_fail("rocq_step_multi")
@@ -2873,7 +2587,6 @@ async def rocq_step_multi(
 async def rocq_check(
     body: str,
     from_state: int,
-    workspace: str = "",
     timeout: int = 0,
     include_warnings: bool = True,
     ctx: Context = None,
@@ -2905,6 +2618,11 @@ async def rocq_check(
     as a list of ``[command, output]`` pairs (truncated per step at 50K
     chars).  Omitted when no command produces output.
 
+    ``check_time_ms`` is the whole batch; ``command_times_ms`` (per command)
+    appears for a batch of two or more and on a failure (failed one last).
+    A failure may carry ``error_span: {text, start, end}``: the part of
+    ``failed_command`` Rocq blames (offsets into it).
+
     When proof goals are available, the success response carries
     ``focus_depth`` — how many ``{...}`` / bullet focus frames are
     currently open above the goal (0 at the top level) — so an agent
@@ -2915,10 +2633,12 @@ async def rocq_check(
     **Note:** A held ``state_id`` freezes its Rocq environment at session
     start.  A ``stale_warning`` field is returned when that environment may
     no longer match disk: either the underlying ``.v`` file was modified
-    after ``rocq_start``, or a dependency ``.vo`` in the workspace was
-    rebuilt through this server since the session began (in which case
-    ``proof_finished`` can diverge from a clean compile — re-verify with
-    ``rocq_compile_file``).  Restart with ``rocq_start`` for a fresh session.
+    after ``rocq_start``, or a library the state loaded was rebuilt since
+    (whoever rebuilt it).  ``proof_finished`` can then diverge from a clean
+    compile: re-verify with ``rocq_compile_file`` or restart with
+    ``rocq_start``.
+
+    On ``pyrocq_restarted: True``, see ``rocq_diag``.
 
     Args:
         body: Commands to execute (one or more Rocq sentences).
@@ -2927,9 +2647,6 @@ async def rocq_check(
             ``rocq_check``.  There is no implicit "current state"
             fallback (avoids cross-agent state confusion when peers
             share this rocq-mcp process).
-        workspace: Accepted for API compatibility but unused; the
-            active workspace comes from the state entry set by
-            ``rocq_start``.
         timeout: Per-call timeout in seconds for the batch of commands.
             Default 0 uses ``ROCQ_PYROCQ_TIMEOUT`` (env var, default 30).
             Raise this for compute-heavy tactics (``vm_compute``,
@@ -2940,12 +2657,7 @@ async def rocq_check(
             unexpected timeouts.
         include_warnings: If True (default), per-step ``feedback`` includes
             all severities.  If False, drop entries at LSP Warning severity.
-
-    On ``pyrocq_restarted: True``, call ``rocq_diag`` for memory headroom and
-    recent error history.
     """
-    # Note: workspace param is accepted for API compatibility but unused;
-    # the active workspace comes from the state entry set by rocq_start.
     effective_timeout, clamped = _resolve_call_timeout(timeout)
 
     if ctx is None:
@@ -3018,8 +2730,6 @@ async def rocq_diag(ctx: Context = None) -> dict[str, Any]:
         rejected by Coq — distinct from a transport-level ``"crashed"``).
       - **rocq_verify-specific**: ``"compile_error"``,
         ``"axiom_dependency"``, ``"type_mismatch"``.
-
-      The full set is :data:`_RECENT_ERROR_REASONS`.
     """
     if ctx is None:
         return _no_ctx_fail("rocq_diag")
@@ -3033,7 +2743,7 @@ async def rocq_diag(ctx: Context = None) -> dict[str, Any]:
 
 @mcp.tool
 async def rocq_health(ctx: Context = None) -> dict[str, Any]:
-    """Health check: is the server OK, and which Rocq/opam switch is it on?
+    """Health check: is the server OK, and which Rocq toolchain does it run?
 
     Call this first when something looks wrong (e.g. a proof that built
     yesterday now fails, or ``rocq c`` behaves like a different version than
@@ -3043,7 +2753,7 @@ async def rocq_health(ctx: Context = None) -> dict[str, Any]:
 
     Read-only: does NOT spawn pyrocq (mirrors ``rocq_diag``).  Use
     ``rocq_diag`` for runtime health (memory, live states, recent errors);
-    use this for *toolchain* health (which binaries / which switch).
+    use this for *toolchain* health (which binaries and versions).
 
     Response shape:
 
@@ -3051,186 +2761,19 @@ async def rocq_health(ctx: Context = None) -> dict[str, Any]:
       do its core job).  Interactive capability is reported separately under
       ``toolchain.pyrocq`` so a compiler-only deployment still reads as healthy.
     - ``server_version``: the rocq-mcp package version.
-    - ``switch``: the active switch name (e.g. ``"rocq9"``), or the project
-      path for a local ``_opam`` switch, or ``None`` for a non-opam install.
-    - ``switch_prefix``: the resolved ``OPAM_SWITCH_PREFIX``-style path
-      (``None`` when no switch was identified).
-    - ``switch_is_local``: ``True`` for a project-local (``_opam``) switch.
-    - ``switch_source``: how the switch was determined — ``"opam_env"``
-      (from ``$OPAM_SWITCH_PREFIX``, authoritative), ``"binary_path"``
-      (inferred from the resolved ``rocq c`` path), or ``"unknown"``
-      (non-opam / unrecognised layout).
     - ``toolchain``: ``{compiler: {path, version}, pyrocq: {path, version,
       pyrocq_importable}}`` — the binaries the server resolves and their
       versions (``None`` when a binary is missing).
     - ``pyrocq``: ``{running, pid}`` — whether the pyrocq subprocess is currently
       live (not spawned by this call).
     - ``warnings``: human-readable notes (missing ``rocq c`` /
-      ``pyrocq-server`` / pyrocq client, or a switch that could not be
-      identified).
-
-    To change switch, see ``rocq_switch`` — and note the caveats there:
-    live ``state_id``s and previously-built ``.vo`` artifacts do not carry
-    across a switch change.
+      ``pyrocq-server`` / pyrocq client).
     """
     if ctx is None:
         return _no_ctx_fail("rocq_health")
     # build_health_snapshot probes `rocq --print-version` /
     # `pyrocq-server --version` via subprocess; run off the event-loop thread.
     return await asyncio.to_thread(build_health_snapshot, ctx.lifespan_context)
-
-
-# ---------------------------------------------------------------------------
-# Tool: rocq_switch
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def rocq_switch(name: str = "", ctx: Context = None) -> dict[str, Any]:
-    """Switch the running server to a different opam switch, in-session.
-
-    Resolves *name* via ``opam env --switch <name> --set-switch``, applies
-    the resulting environment to the live server process, and kills the pyrocq
-    subprocess so the next pyrocq-routed call respawns under the new switch.
-    Subsequent ``rocq c`` invocations resolve the new switch's binary too.
-
-    **This is a sharp tool — read before use:**
-
-    - **All live ``state_id``s are discarded.** The pyrocq state table is
-      cleared (a state from the old switch is meaningless under the new
-      one). Any in-flight ``rocq_start`` / ``rocq_check`` session must be
-      restarted with ``rocq_start`` after switching.
-    - **``.vo`` artifacts may be ABI-incompatible.** Files compiled under
-      the old switch may fail to ``Require`` under the new one
-      (``Compiled library ... makes inconsistent assumptions``). Recompile
-      dependencies after switching.
-    - **Process-global.** The change affects the whole server process, so
-      *every* agent sharing this rocq-mcp instance is moved to the new
-      switch. Do not use in a shared multi-agent setup without coordination:
-      call ``rocq_diag`` first and check its ``live_states`` to confirm no
-      peer has an in-flight session before switching.
-    - For a stable per-deployment switch, prefer pinning it at launch in the
-      MCP client config (e.g. ``opam exec --switch=<name> -- ...`` as the
-      server ``command``) rather than switching at runtime.
-    - **``PYROCQ_SERVER`` is not switched.** When it is set, the
-      ``pyrocq-server`` binary it names keeps being used after the switch
-      (it is built against one Rocq); the result's ``warnings`` then says
-      so.
-
-    Args:
-        name: The opam switch to activate (e.g. ``"rocq9"``). Must be an
-            installed switch; see ``rocq_health`` / ``opam switch list``.
-
-    On success returns the post-switch ``rocq_health`` snapshot, augmented
-    with ``switched: True``, ``previous_switch``, and a ``note`` describing
-    the invalidation. Failure envelopes (``{success: False, reason, error}``):
-
-    - ``reason="not_found"`` — ``name`` is not an installed switch; the
-      response carries ``available_switches: list[str]`` for typo recovery.
-    - ``reason="validation"`` — empty ``name``, or opam is unavailable /
-      its ``opam env`` output could not be parsed (the installed-switch
-      list was unavailable, so the name could not be classified).
-    - ``reason="lock_contended"`` — pyrocq was busy and the switch was not
-      applied; retry once in-flight calls settle.
-    """
-    if ctx is None:
-        return _no_ctx_fail("rocq_switch")
-    lifespan_state = ctx.lifespan_context
-
-    if not name or not name.strip():
-        return _fail(
-            lifespan_state,
-            "rocq_switch",
-            "rocq_switch requires a non-empty `name` (the opam switch to "
-            "activate, e.g. 'rocq9').",
-            reason="validation",
-        )
-    name = name.strip()
-
-    previous = _detect_switch(_resolve_binary(_compiler_argv()[0]))["switch"]
-
-    env, error = await asyncio.to_thread(compute_switch_env, name)
-    if env is None:
-        extra: dict[str, Any] = {}
-        switches = await asyncio.to_thread(list_switches)
-        name_unknown = switches is not None and name not in switches
-        if name_unknown:
-            extra["available_switches"] = switches
-        # A syntactically-fine name that does not resolve to an installed
-        # switch is a name-resolution failure ("not_found", paired with
-        # available_switches for typo recovery), matching rocq_start.  The
-        # empty-name guard above stays "validation" (input-shape).
-        return _fail(
-            lifespan_state,
-            "rocq_switch",
-            error or "switch change failed",
-            reason="not_found" if name_unknown else "validation",
-            **extra,
-        )
-
-    # Apply the new environment + kill pyrocq under _pyrocq_lock so the mutation
-    # cannot interleave with a concurrent _ensure_pyrocq spawn (which holds the
-    # same lock and would otherwise adopt a pyrocq started on the OLD env, then
-    # survive our _invalidate_pyrocq on a live process — no broken pipe, no
-    # respawn).  Serializing here guarantees the next spawn sees the new env.
-    # The semaphore matches every other pyrocq-mutating path's `async with sem`.
-    lock_timeout = (lifespan_state.get("pyrocq_timeout") or ROCQ_PYROCQ_TIMEOUT) * 0.8
-
-    def _apply_switch() -> bool:
-        lock = _pyrocq_lock  # local ref survives a _force_release_pyrocq_lock swap
-        if not lock.acquire(timeout=lock_timeout):
-            return False
-        try:
-            # Apply the new switch's env, then drop any switch-scoped keys the
-            # new switch does NOT set.  update() alone only overwrites keys
-            # present in the new env; a key the old switch set but the new one
-            # omits (e.g. a stale CAML_LD_LIBRARY_PATH / OPAM_LAST_ENV) would
-            # otherwise linger and mis-resolve a later lookup.  Compute both
-            # sets first so the mutation window a lock-free reader (rocq_health)
-            # can observe stays as narrow as possible.
-            new_env = {k: env[k] for k in _SWITCH_ENV_KEYS if k in env}
-            stale = [k for k in _SWITCH_ENV_KEYS if k not in env and k in os.environ]
-            os.environ.update(new_env)
-            for key in stale:
-                del os.environ[key]
-            # Kill pyrocq + clear the state table + invalidate the import cache
-            # (via _pyrocq_invalidation_hooks).  The next pyrocq-routed call lazily
-            # respawns pyrocq under the new environment.
-            _invalidate_pyrocq(lifespan_state)
-            return True
-        finally:
-            lock.release()
-
-    async with _get_pyrocq_semaphore():
-        applied = await asyncio.to_thread(_apply_switch)
-    if not applied:
-        return _fail(
-            lifespan_state,
-            "rocq_switch",
-            "rocq_switch: pyrocq is busy (lock contention); the switch was not "
-            "applied. Retry once in-flight pyrocq calls settle.",
-            reason="lock_contended",
-        )
-
-    snapshot = await asyncio.to_thread(build_health_snapshot, lifespan_state)
-    pyrocq_server_override = os.environ.get("PYROCQ_SERVER")
-    if pyrocq_server_override:
-        snapshot.setdefault("warnings", []).append(
-            f"PYROCQ_SERVER is set, so pyrocq-server is still "
-            f"{pyrocq_server_override!r} after the switch, not the new "
-            f"switch's pyrocq-server; it must be built against the new "
-            f"switch's Rocq, otherwise unset PYROCQ_SERVER in the server's "
-            f"launch environment (or point it at a matching build)."
-        )
-    snapshot["switched"] = True
-    snapshot["previous_switch"] = previous
-    snapshot["note"] = (
-        f"Switched to {snapshot['switch']!r}. pyrocq was killed and the state "
-        "table cleared — restart any interactive session with rocq_start. "
-        ".vo artifacts built under the previous switch may be "
-        "ABI-incompatible; recompile dependencies as needed."
-    )
-    return snapshot
 
 
 # ---------------------------------------------------------------------------

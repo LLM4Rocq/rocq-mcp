@@ -41,7 +41,7 @@ from rocq_mcp.verify import (
     _check_forbidden_commands,
     _clean_problem_statement,
     _is_standard_axiom,
-    _axiom_short_name,
+    classify_assumptions,
     _parse_assumptions_raw,
     _SHARED_DEF_DETAILS,
     _strip_shared_defs,
@@ -57,7 +57,6 @@ from rocq_mcp.verify import (
     parse_check_type,
     ProblemStructure,
     build_verification_source,
-    verification_hint,
 )
 
 # =========================================================================
@@ -169,495 +168,172 @@ class TestCleanProblemStatement:
 
 
 class TestAxiomClassification:
-    """Test _is_standard_axiom for correct accept/reject decisions.
+    """_is_standard_axiom trusts exact fully qualified standard names only.
 
-    The axiom spoofing tests are CRITICAL for soundness.
-    """
-
-    # --- Standard axioms: should be ACCEPTED ---
-
-    def test_qualified_standard_coq_prefix(self):
-        assert _is_standard_axiom("Coq.Logic.Classical_Prop.classic") is True
-
-    def test_qualified_rocq_prefix(self):
-        assert _is_standard_axiom("Rocq.Logic.Classical_Prop.classic") is True
-
-    def test_qualified_stdlib_prefix(self):
-        assert _is_standard_axiom("Stdlib.Logic.Classical_Prop.classic") is True
-
-    def test_unqualified_standard(self):
-        assert _is_standard_axiom("classic") is True
-
-    def test_unqualified_functional_extensionality(self):
-        assert _is_standard_axiom("functional_extensionality_dep") is True
-
-    def test_unqualified_eq_rect_eq(self):
-        assert _is_standard_axiom("eq_rect_eq") is True
-
-    def test_reals_axiom_qualified(self):
-        assert _is_standard_axiom("Coq.Reals.Raxioms.completeness") is True
-
-    def test_reals_axiom_unqualified(self):
-        assert _is_standard_axiom("completeness") is True
-
-    def test_functional_extensionality_qualified(self):
-        name = "Coq.Logic.FunctionalExtensionality.functional_extensionality_dep"
-        assert _is_standard_axiom(name) is True
-
-    def test_epsilon_accepted(self):
-        assert _is_standard_axiom("epsilon") is True
-
-    def test_proof_irrelevance(self):
-        assert _is_standard_axiom("proof_irrelevance") is True
-
-    # --- Dedekind reals: module-qualified (no stdlib prefix) ---
-
-    def test_dedekind_sig_forall_dec(self):
-        """Print Assumptions outputs this without Stdlib. prefix."""
-        assert _is_standard_axiom("ClassicalDedekindReals.sig_forall_dec") is True
-
-    def test_dedekind_sig_not_dec(self):
-        """sig_not_dec is used by completeness."""
-        assert _is_standard_axiom("ClassicalDedekindReals.sig_not_dec") is True
-
-    def test_dedekind_sig_not_dec_unqualified(self):
-        assert _is_standard_axiom("sig_not_dec") is True
-
-    def test_functional_extensionality_module_qualified(self):
-        """Print Assumptions outputs this without Stdlib. prefix."""
-        assert (
-            _is_standard_axiom("FunctionalExtensionality.functional_extensionality_dep")
-            is True
-        )
-
-    def test_eqdep_eq_rect_eq_module_qualified(self):
-        """Print Assumptions outputs this with Eqdep.Eq_rect_eq. prefix."""
-        assert _is_standard_axiom("Eqdep.Eq_rect_eq.eq_rect_eq") is True
-
-    def test_classical_prop_classic(self):
-        """Classical_Prop.classic (module-qualified, no Stdlib prefix)."""
-        assert _is_standard_axiom("Classical_Prop.classic") is True
-
-    def test_classical_epsilon_module_qualified(self):
-        assert _is_standard_axiom("ClassicalEpsilon.epsilon") is True
-
-    def test_eq_rect_eq_without_eqdep_prefix(self):
-        """From Stdlib Require Import Eqdep outputs Eq_rect_eq.eq_rect_eq (no Eqdep. prefix)."""
-        assert _is_standard_axiom("Eq_rect_eq.eq_rect_eq") is True
-
-    def test_raxioms_module_qualified(self):
-        assert _is_standard_axiom("Raxioms.completeness") is True
-
-    # --- mathcomp.classical re-exports ---
-
-    def test_mathcomp_classical_functional_extensionality(self):
-        """mathcomp.classical.boolp re-exports the stdlib axiom."""
-        assert (
-            _is_standard_axiom("mathcomp.classical.boolp.functional_extensionality_dep")
-            is True
-        )
-
-    def test_mathcomp_classical_propositional_extensionality(self):
-        assert (
-            _is_standard_axiom("mathcomp.classical.boolp.propositional_extensionality")
-            is True
-        )
-
-    def test_mathcomp_em_short_name(self):
-        """``EM`` is the mathcomp-specific short name for excluded middle."""
-        assert _is_standard_axiom("mathcomp.classical.boolp.EM") is True
-
-    def test_mathcomp_pselect_short_name(self):
-        assert _is_standard_axiom("mathcomp.classical.boolp.pselect") is True
-
-    def test_mathcomp_cid_short_name(self):
-        """``cid`` is mathcomp's constructive indefinite description."""
-        assert _is_standard_axiom("mathcomp.classical.boolp.cid") is True
-
-    def test_user_axiom_named_em_rejected(self):
-        """A user ``Axiom EM`` outside mathcomp must NOT be auto-trusted."""
-        assert _is_standard_axiom("MyModule.EM") is False
-
-    def test_bare_boolp_prefix_rejected(self):
-        """A user-supplied ``boolp.v`` containing ``Axiom EM : False.`` must
-        NOT be auto-trusted just because it mimics mathcomp's short form.
-        Require the full ``mathcomp.classical.boolp.`` qualifier."""
-        assert _is_standard_axiom("boolp.EM") is False
-        assert _is_standard_axiom("boolp.functional_extensionality_dep") is False
-        assert _is_standard_axiom("boolp.cid") is False
-
-    def test_bare_classical_sets_prefix_rejected(self):
-        """Symmetric to ``boolp.``: bare ``classical_sets.`` is not a
-        trusted source."""
-        assert _is_standard_axiom("classical_sets.EM") is False
-
-    # The implementation green-lights unqualified mathcomp short names
-    # (the ``"."`` not in name branch of _is_standard_axiom).  The audit
-    # noted this was untested.  Pin the current behaviour so a future
-    # tightening (rejecting unqualified) doesn't slip through silently.
-
-    def test_mathcomp_em_unqualified_accepted(self):
-        assert _is_standard_axiom("EM") is True
-
-    def test_mathcomp_pselect_unqualified_accepted(self):
-        assert _is_standard_axiom("pselect") is True
-
-    def test_mathcomp_cid_unqualified_accepted(self):
-        assert _is_standard_axiom("cid") is True
-
-    # --- SPOOFED axioms: must be REJECTED ---
-
-    def test_spoofed_m_classic_rejected(self):
-        """CRITICAL: M.classic (user module) must be REJECTED."""
-        assert _is_standard_axiom("M.classic") is False
-
-    def test_spoofed_test_classic_rejected(self):
-        """Test.classic (user module) must be REJECTED."""
-        assert _is_standard_axiom("Test.classic") is False
-
-    def test_spoofed_mymod_classic_rejected(self):
-        """MyModule.classic must be REJECTED."""
-        assert _is_standard_axiom("MyModule.classic") is False
-
-    def test_spoofed_nested_module_rejected(self):
-        """Deeply nested user module must be REJECTED."""
-        assert _is_standard_axiom("A.B.C.classic") is False
-
-    # --- Unknown axioms: must be REJECTED ---
-
-    def test_unqualified_unknown(self):
-        assert _is_standard_axiom("my_cheat_axiom") is False
-
-    def test_qualified_unknown(self):
-        assert _is_standard_axiom("my_module.my_axiom") is False
-
-    def test_random_user_axiom(self):
-        assert _is_standard_axiom("Foo.Bar.baz") is False
-
-    # --- Helper: short name extraction ---
-
-    def test_axiom_short_name_qualified(self):
-        assert _axiom_short_name("Coq.Logic.Classical_Prop.classic") == "classic"
-
-    def test_axiom_short_name_unqualified(self):
-        assert _axiom_short_name("classic") == "classic"
-
-    # --- require_qualified mode (Phase 3) ---
-
-    def test_axiom_short_name_single_dot(self):
-        assert _axiom_short_name("M.classic") == "classic"
-
-    # --- Ensembles axiom: should be ACCEPTED ---
-
-    def test_extensionality_ensembles_accepted(self):
-        assert _is_standard_axiom("Extensionality_Ensembles") is True
-
-    def test_ensembles_qualified_accepted(self):
-        assert _is_standard_axiom("Coq.Sets.Ensembles.Extensionality_Ensembles") is True
-
-    def test_ensembles_module_prefix_accepted(self):
-        assert _is_standard_axiom("Ensembles.Extensionality_Ensembles") is True
-
-    def test_user_extensionality_ensembles_rejected(self):
-        """User-qualified Ensembles axiom should be rejected."""
-        assert _is_standard_axiom("M.Extensionality_Ensembles") is False
-
-    # --- Primitive integers (PrimInt63 / Uint63Axioms): should be ACCEPTED ---
-
-    def test_int_unqualified(self):
-        assert _is_standard_axiom("int") is True
-
-    def test_int_primint63_qualified(self):
-        assert _is_standard_axiom("PrimInt63.int") is True
-
-    def test_int_corelib_qualified(self):
-        assert _is_standard_axiom("Corelib.Numbers.Cyclic.Int63.PrimInt63.int") is True
-
-    def test_add_unqualified(self):
-        assert _is_standard_axiom("add") is True
-
-    def test_sub_unqualified(self):
-        assert _is_standard_axiom("sub") is True
-
-    def test_eqb_unqualified(self):
-        assert _is_standard_axiom("eqb") is True
-
-    def test_eqb_correct_unqualified(self):
-        assert _is_standard_axiom("eqb_correct") is True
-
-    def test_eqb_refl_unqualified(self):
-        assert _is_standard_axiom("eqb_refl") is True
-
-    def test_of_to_Z_unqualified(self):
-        assert _is_standard_axiom("of_to_Z") is True
-
-    def test_add_spec_unqualified(self):
-        assert _is_standard_axiom("add_spec") is True
-
-    def test_uint63_axioms_module_qualified(self):
-        assert _is_standard_axiom("Uint63Axioms.add_spec") is True
-
-    def test_land_unqualified(self):
-        assert _is_standard_axiom("land") is True
-
-    def test_lsr_unqualified(self):
-        assert _is_standard_axiom("lsr") is True
-
-    def test_user_int_rejected(self):
-        """User-qualified 'int' must be rejected."""
-        assert _is_standard_axiom("M.int") is False
-
-    def test_user_add_rejected(self):
-        """User-qualified 'add' must be rejected."""
-        assert _is_standard_axiom("M.add") is False
-
-    # --- Primitive floats (PrimFloat): should be ACCEPTED ---
-
-    def test_float_unqualified(self):
-        assert _is_standard_axiom("float") is True
-
-    def test_float_primfloat_qualified(self):
-        assert _is_standard_axiom("PrimFloat.sqrt") is True
-
-    def test_float_corelib_qualified(self):
-        assert _is_standard_axiom("Corelib.Floats.PrimFloat.float") is True
-
-    def test_classify_unqualified(self):
-        assert _is_standard_axiom("classify") is True
-
-    def test_normfr_mantissa_unqualified(self):
-        assert _is_standard_axiom("normfr_mantissa") is True
-
-    def test_next_up_unqualified(self):
-        assert _is_standard_axiom("next_up") is True
-
-    def test_user_float_rejected(self):
-        assert _is_standard_axiom("M.float") is False
-
-    # --- Primitive arrays (PrimArray): should be ACCEPTED ---
-
-    def test_array_unqualified(self):
-        assert _is_standard_axiom("array") is True
-
-    def test_get_primarray_qualified(self):
-        assert _is_standard_axiom("PrimArray.get") is True
-
-    def test_make_primarray_qualified(self):
-        assert _is_standard_axiom("PrimArray.make") is True
-
-    def test_copy_unqualified(self):
-        assert _is_standard_axiom("copy") is True
-
-    def test_user_array_rejected(self):
-        assert _is_standard_axiom("M.array") is False
-
-    # --- Primitive strings (PrimString): should be ACCEPTED ---
-
-    def test_string_unqualified(self):
-        assert _is_standard_axiom("string") is True
-
-    def test_cat_unqualified(self):
-        assert _is_standard_axiom("cat") is True
-
-    def test_primstring_qualified(self):
-        assert _is_standard_axiom("PrimString.cat") is True
-
-    def test_user_string_rejected(self):
-        assert _is_standard_axiom("M.string") is False
-
-    # --- Refined require_qualified: ambiguous vs unique ---
-
-
-class TestParseAssumptionsCategorizedLists:
-    """Test the categorized name lists added by §1.6 of the v2 plan.
-
-    The four meaningful combinations of (admitted, classical, user) are
-    exercised:
-
-      * closed                       — no assumptions at all
-      * classical only               — whitelist hits, nothing else
-      * admitted with no axioms      — names flagged as admits via
-        ``admitted_names``
-      * mixed user-axiom + admitted  — user-declared axiom plus an admit
+    The spoofing cases are CRITICAL for soundness.
     """
 
     @pytest.mark.parametrize(
-        "stdout,admitted_names,expected",
+        "name",
         [
-            # closed: no assumptions.
-            (
-                "Closed under the global context\n",
-                None,
-                {
-                    "verdict": "closed",
-                    "admitted": [],
-                    "classical_axioms": [],
-                    "user_axioms": [],
-                },
-            ),
-            # classical only.
-            (
-                "Axioms:\n"
-                "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n",
-                None,
-                {
-                    "verdict": "standard_only",
-                    "admitted": [],
-                    "classical_axioms": ["Coq.Logic.Classical_Prop.classic"],
-                    "user_axioms": [],
-                },
-            ),
-            # admitted only (caller supplies admitted_names).  Without
-            # admitted_names, the same input would land in user_axioms — that
-            # is the documented Phase-1 limitation.
-            (
-                "Axioms:\nfuel_bound_admit : nat -> Prop\n",
-                {"fuel_bound_admit"},
-                {
-                    "verdict": "suspicious",
-                    "admitted": ["fuel_bound_admit"],
-                    "classical_axioms": [],
-                    "user_axioms": [],
-                },
-            ),
-            # mixed: user-declared axiom + admitted lemma.
-            (
-                "Axioms:\n" "my_axiom : True\n" "fuel_bound_admit : nat -> Prop\n",
-                {"fuel_bound_admit"},
-                {
-                    "verdict": "suspicious",
-                    "admitted": ["fuel_bound_admit"],
-                    "classical_axioms": [],
-                    "user_axioms": ["my_axiom"],
-                },
-            ),
-        ],
-        ids=["closed", "classical_only", "admitted_only", "mixed_user_and_admitted"],
-    )
-    def test_assumption_classification(self, stdout, admitted_names, expected):
-        verdict, details = parse_and_classify_assumptions(
-            stdout, admitted_names=admitted_names
-        )
-        assert verdict == expected["verdict"]
-        assert details["admitted"] == expected["admitted"]
-        assert details["classical_axioms"] == expected["classical_axioms"]
-        assert details["user_axioms"] == expected["user_axioms"]
-
-    def test_lists_present_even_when_closed(self):
-        """All three lists must be present in details even when verdict=closed."""
-        verdict, details = parse_and_classify_assumptions(
-            "Closed under the global context\n"
-        )
-        assert verdict == "closed"
-        # New lists are present and empty.
-        assert details["admitted"] == []
-        assert details["classical_axioms"] == []
-        assert details["user_axioms"] == []
-        # Legacy back-compat: closed still maps to (sorta) empty details
-        # — the legacy keys "standard"/"suspicious" are absent.
-        assert "standard" not in details
-        assert "suspicious" not in details
-
-    def test_admitted_takes_precedence_over_classical(self):
-        """If a name is in both admitted_names and the whitelist, admitted wins.
-
-        Pathological case, but tests the precedence rule documented in
-        ``parse_and_classify_assumptions``.  Both the new ``admitted`` list
-        *and* the legacy ``verdict`` reflect the admit: an admit overrides
-        classical-only classification, otherwise the two would disagree.
-        """
-        stdout = (
-            "Axioms:\n"
-            "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
-        )
-        verdict, details = parse_and_classify_assumptions(
-            stdout, admitted_names={"Coq.Logic.Classical_Prop.classic"}
-        )
-        # Admit overrides — both new lists and legacy verdict agree.
-        assert verdict == "suspicious"
-        assert details["admitted"] == ["Coq.Logic.Classical_Prop.classic"]
-        # ``classic`` moved out of classical_axioms (admitted-precedence).
-        assert details["classical_axioms"] == []
-        assert details["user_axioms"] == []
-
-    def test_admitted_names_unknown_to_assumptions_are_ignored(self):
-        """Names in admitted_names but absent from the parsed list don't appear."""
-        verdict, details = parse_and_classify_assumptions(
-            "Closed under the global context\n",
-            admitted_names={"never_referenced_admit"},
-        )
-        assert verdict == "closed"
-        assert details["admitted"] == []
-
-    def test_admitted_names_empty_set_equivalent_to_none(self):
-        """``admitted_names=set()`` must behave identically to ``None``.
-
-        verify.py treats both as falsy, so the two calls must produce
-        identical ``(verdict, details)`` outputs.  This pins the contract
-        so a future refactor cannot silently diverge the two.
-        """
-        stdout = (
-            "Axioms:\n"
-            "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
-            "my_axiom : True\n"
-        )
-        v_none, d_none = parse_and_classify_assumptions(stdout, admitted_names=None)
-        v_empty, d_empty = parse_and_classify_assumptions(stdout, admitted_names=set())
-        assert v_none == v_empty
-        assert d_none == d_empty
-
-    def test_admitted_classical_legacy_keys_unchanged(self):
-        """Pathological case: an admitted name that is ALSO in the classical
-        whitelist.  The new ``admitted`` list takes precedence (the name
-        moves out of ``classical_axioms``), but the legacy ``standard`` list
-        is **intentionally unchanged** — it still contains the classical
-        entry.  This documents the asymmetry between the new categorized
-        lists and the legacy back-compat keys: legacy callers continue to
-        see the same shape they did before §1.6.
-        """
-        stdout = "Axioms:\nclassic : forall P : Prop, P \\/ ~ P\n"
-        verdict, details = parse_and_classify_assumptions(
-            stdout, admitted_names={"classic"}
-        )
-        # New-list precedence: admit wins over classical.
-        assert details["admitted"] == ["classic"]
-        assert details["classical_axioms"] == []
-        # Legacy back-compat: ``standard`` keeps the classical entry,
-        # ``suspicious_names`` stays empty.  The verdict flips to
-        # ``"suspicious"`` (admit overrides) but the legacy *contents*
-        # of ``standard`` are unchanged.
-        assert verdict == "suspicious"
-        assert details["standard"] == ["classic : forall P : Prop, P \\/ ~ P"]
-        assert details["suspicious"] == []
-        assert details["suspicious_names"] == []
-
-    def test_three_lists_partition_assumptions(self):
-        """Every parsed name appears in exactly one of the three new lists."""
-        stdout = (
-            "Axioms:\n"
-            "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
-            "my_axiom : True\n"
-            "lemma_admit : nat -> Prop\n"
-        )
-        _, details = parse_and_classify_assumptions(
-            stdout, admitted_names={"lemma_admit"}
-        )
-        bucketed = (
-            set(details["admitted"])
-            | set(details["classical_axioms"])
-            | set(details["user_axioms"])
-        )
-        assert bucketed == {
             "Coq.Logic.Classical_Prop.classic",
-            "my_axiom",
-            "lemma_admit",
-        }
-        # No overlap.
-        assert (
-            len(details["admitted"])
-            + len(details["classical_axioms"])
-            + len(details["user_axioms"])
-        ) == 3
+            "Rocq.Logic.Classical_Prop.classic",
+            "Stdlib.Logic.Classical_Prop.classic",
+            "Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep",
+            "Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq",
+            "Stdlib.Reals.Raxioms.completeness",
+            "Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec",
+            "Stdlib.Sets.Ensembles.Extensionality_Ensembles",
+            "Corelib.Numbers.Cyclic.Int63.PrimInt63.int",
+            "Corelib.Numbers.Cyclic.Int63.PrimInt63.add",
+            "Corelib.Floats.PrimFloat.float",
+            "Corelib.Array.PrimArray.get",
+            "mathcomp.classical.boolp.EM",
+            "mathcomp.classical.boolp.functional_extensionality_dep",
+            "mathcomp.classical.classical_sets.cid",
+        ],
+    )
+    def test_qualified_standard_accepted(self, name):
+        assert _is_standard_axiom(name) is True
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # Unqualified or module-qualified without a library prefix: a
+            # user's ``Axiom add : False.`` must not pass as the primitive add.
+            "classic",
+            "add",
+            "int",
+            "EM",
+            "Classical_Prop.classic",
+            "Raxioms.completeness",
+            "ClassicalDedekindReals.sig_forall_dec",
+            "boolp.EM",
+            "classical_sets.EM",
+            # User modules and libraries.
+            "M.classic",
+            "M.add",
+            "Test.classic",
+            "A.B.C.classic",
+            "MyModule.EM",
+            "Lib.add",
+            # Unknown names.
+            "my_cheat_axiom",
+            "Foo.Bar.baz",
+            "Stdlib.Logic.Classical_Prop.my_axiom",
+        ],
+    )
+    def test_spoofed_or_unknown_rejected(self, name):
+        assert _is_standard_axiom(name) is False
+
+
+class TestShortNameClassification:
+    """Rocq < 9.2 prints shortest names; rocq-mcp 0.4's matching applies."""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "classic",
+            "Classical_Prop.classic",
+            "ClassicalDedekindReals.sig_forall_dec",
+            "PrimInt63.add",
+            "Stdlib.Logic.Classical_Prop.classic",
+            "mathcomp.classical.boolp.EM",
+        ],
+    )
+    def test_accepted(self, name):
+        assert _is_standard_axiom(name, fully_qualified=False) is True
+
+    @pytest.mark.parametrize(
+        "name",
+        ["M.classic", "boolp.EM", "Lib.add", "my_cheat_axiom", "Classical_Prop.mine"],
+    )
+    def test_rejected(self, name):
+        assert _is_standard_axiom(name, fully_qualified=False) is False
+
+    @pytest.mark.parametrize(
+        "version, trusted",
+        [((9, 1), True), ((8, 20), True), ((9, 2), False), (None, False)],
+    )
+    def test_compiler_version_selects_the_rule(self, monkeypatch, version, trusted):
+        import rocq_mcp.compile as compile_mod
+
+        monkeypatch.setattr(compile_mod, "compiler_version", lambda: version)
+        d = compile_mod._classify("Axioms:\nclassic : forall P : Prop, P \\/ ~ P\n")
+        assert bool(d["classical_axioms"]) is trusted
+        assert bool(d["user_axioms"]) is not trusted
+
+
+class TestClassifyAssumptions:
+    """classify_assumptions on pyrocq's structured assumptions."""
+
+    @staticmethod
+    def _classify(*items):
+        from pyrocq import Assumption
+
+        return classify_assumptions([Assumption(n, k, t) for n, k, t in items])
+
+    def test_classical_axiom(self):
+        d = self._classify(
+            ("Stdlib.Logic.Classical_Prop.classic", "axiom", "forall P, P \\/ ~P")
+        )
+        assert d["classical_axioms"] == [
+            "Stdlib.Logic.Classical_Prop.classic : forall P, P \\/ ~P"
+        ]
+        assert d["admitted"] == d["untrusted"] == []
+
+    def test_own_axiom_named_like_a_primitive_is_untrusted(self):
+        """SOUNDNESS: a file's own ``Axiom add : False.`` is not the
+        primitive-integer ``add``."""
+        d = self._classify(("Lib.add", "axiom", "False"), ("add", "axiom", "False"))
+        assert d["classical_axioms"] == []
+        assert d["untrusted"] == ["Lib.add : False", "add : False"]
+
+    def test_admitted_variable_flag(self):
+        d = self._classify(
+            ("Lib.lemma", "admitted", "False"),
+            ("x", "variable", "nat"),
+            ("Stdlib.Logic.Classical_Prop.classic", "context", "Prop"),
+            ("guard", "guard", None),
+        )
+        assert d["admitted"] == ["Lib.lemma : False"]
+        assert d["classical_axioms"] == []
+        assert d["untrusted"] == [
+            "x : nat",
+            "Stdlib.Logic.Classical_Prop.classic : Prop",
+            "guard",
+        ]
+
+
+class TestParseAssumptionsCategorizedLists:
+    """parse_and_classify_assumptions: ``name : type`` strings in two classes."""
+
+    def test_closed(self):
+        d = parse_and_classify_assumptions("Closed under the global context\n")
+        assert d == {"classical_axioms": [], "user_axioms": []}
+
+    def test_classical_with_type(self):
+        d = parse_and_classify_assumptions(
+            "Axioms:\n"
+            "Stdlib.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
+        )
+        assert d["classical_axioms"] == [
+            "Stdlib.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P"
+        ]
+        assert d["user_axioms"] == []
+
+    def test_unqualified_name_is_not_trusted(self):
+        d = parse_and_classify_assumptions("Axioms:\nadd : False\n")
+        assert d == {"classical_axioms": [], "user_axioms": ["add : False"]}
+
+    def test_mixed(self):
+        d = parse_and_classify_assumptions(
+            "Axioms:\n"
+            "my_axiom : True\n"
+            "Stdlib.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
+        )
+        assert len(d["classical_axioms"]) == 1
+        assert d["user_axioms"] == ["my_axiom : True"]
 
 
 # ---------------------------------------------------------------------------
@@ -756,18 +432,18 @@ class TestParseAssumptions:
         """Full Dedekind reals axiom set must be classified as standard."""
         stdout = (
             "Axioms:\n"
-            "ClassicalDedekindReals.sig_not_dec : forall P : Prop, {~ ~ P} + {~ P}\n"
-            "ClassicalDedekindReals.sig_forall_dec :\n"
+            "Stdlib.Reals.ClassicalDedekindReals.sig_not_dec : forall P : Prop, {~ ~ P} + {~ P}\n"
+            "Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec :\n"
             "  forall P : nat -> Prop,\n"
             "  (forall n : nat, {P n} + {~ P n}) ->\n"
             "  {n : nat | ~ P n} + {forall n : nat, P n}\n"
-            "FunctionalExtensionality.functional_extensionality_dep :\n"
+            "Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep :\n"
             "  forall (A : Type) (B : A -> Type) (f g : forall x : A, B x),\n"
             "  (forall x : A, f x = g x) -> f = g\n"
         )
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "standard_only"
-        assert len(details["standard"]) == 3
+        details = parse_and_classify_assumptions(stdout)
+        assert len(details["classical_axioms"]) == 3
+        assert details["user_axioms"] == []
 
     def test_empty_stdout(self):
         assert _parse_assumptions_raw("") == []
@@ -816,40 +492,29 @@ class TestParseAssumptions:
     def test_classify_injected_closed_before_suspicious(self):
         """Higher-level: injected Closed before suspicious axioms must be suspicious."""
         stdout = "Closed under the global context\n" "Axioms:\n" "M.cheat : False\n"
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "suspicious"
-        assert "M.cheat" in details["suspicious_names"]
+        details = parse_and_classify_assumptions(stdout)
+        assert details["user_axioms"] == ["M.cheat : False"]
 
     # --- parse_and_classify_assumptions (higher-level) ---
 
     def test_classify_closed(self):
         stdout = "Closed under the global context\n"
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "closed"
-        # No legacy keys; only the additive §1.6 lists, all empty.
-        assert "standard" not in details
-        assert "suspicious" not in details
-        assert "suspicious_names" not in details
-        assert details["admitted"] == []
-        assert details["classical_axioms"] == []
-        assert details["user_axioms"] == []
+        details = parse_and_classify_assumptions(stdout)
+        assert details == {"classical_axioms": [], "user_axioms": []}
 
     def test_classify_standard_only(self):
         stdout = (
             "Axioms:\n"
             "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
         )
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "standard_only"
-        assert "standard" in details
-        assert len(details["standard"]) == 1
+        details = parse_and_classify_assumptions(stdout)
+        assert len(details["classical_axioms"]) == 1
+        assert details["user_axioms"] == []
 
     def test_classify_suspicious(self):
         stdout = "Axioms:\n" "M.classic : False\n"
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "suspicious"
-        assert "suspicious" in details
-        assert "M.classic" in details["suspicious_names"]
+        details = parse_and_classify_assumptions(stdout)
+        assert details["user_axioms"] == ["M.classic : False"]
 
     def test_classify_mixed(self):
         """Mix of standard and suspicious axioms."""
@@ -858,11 +523,9 @@ class TestParseAssumptions:
             "Coq.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P\n"
             "M.cheat : False\n"
         )
-        verdict, details = parse_and_classify_assumptions(stdout)
-        assert verdict == "suspicious"
-        assert len(details["standard"]) == 1
-        assert len(details["suspicious"]) == 1
-        assert "M.cheat" in details["suspicious_names"]
+        details = parse_and_classify_assumptions(stdout)
+        assert len(details["classical_axioms"]) == 1
+        assert details["user_axioms"] == ["M.cheat : False"]
 
 
 # ---------------------------------------------------------------------------
@@ -997,51 +660,6 @@ class TestClassifyTocDetail:
 
     def test_unknown(self):
         assert classify_toc_detail("SomethingUnknown") == DefCategory.OTHER
-
-
-# ---------------------------------------------------------------------------
-# verification_hint
-# ---------------------------------------------------------------------------
-
-
-class TestVerificationHint:
-    """Test human-readable hints from verification failures."""
-
-    def test_unification_with_m_prefix_hint(self):
-        """Unification error mentioning M. -> Module M boundary hint."""
-        hint = verification_hint("Unable to unify M.foo with foo")
-        assert "Module M" in hint
-
-    def test_cannot_apply_with_m_prefix_hint(self):
-        """Cannot apply error mentioning M. -> Module M boundary hint."""
-        hint = verification_hint("Cannot apply M.foo")
-        assert "Module M" in hint
-
-    def test_unification_without_m_prefix_hint(self):
-        """Unification error without M. -> generic type mismatch hint."""
-        hint = verification_hint('Unable to unify "nat" with "bool"')
-        assert "type mismatch" in hint.lower() or "Type mismatch" in hint
-
-    def test_cannot_apply_without_m_prefix_hint(self):
-        """Cannot apply error without M. -> generic type mismatch hint."""
-        hint = verification_hint("Cannot apply foo_lemma")
-        assert "type mismatch" in hint.lower() or "Type mismatch" in hint
-
-    def test_not_found_hint(self):
-        hint = verification_hint("M.foo not found in the current environment")
-        assert "name" in hint.lower() or "match" in hint.lower()
-
-    def test_syntax_error_hint(self):
-        hint = verification_hint("Syntax error: unexpected token")
-        assert "syntax" in hint.lower()
-
-    def test_timeout_hint(self):
-        hint = verification_hint("Timeout in tactic evaluation")
-        assert "timeout" in hint.lower() or "timed out" in hint.lower()
-
-    def test_default_hint(self):
-        hint = verification_hint("Some unknown error occurred")
-        assert "does not prove" in hint
 
 
 # ---------------------------------------------------------------------------
@@ -2427,6 +2045,27 @@ class TestVerifyRejection:
         )
         assert result["success"] is False
 
+    async def test_axiom_of_imported_library_spoofing(self, tmp_path):
+        """SOUNDNESS: with the imports outside Module M (shared definitions),
+        a library's ``Axiom add : False.`` printed as the bare name ``add``
+        (a whitelisted primitive-integer name) and was trusted."""
+        import subprocess
+
+        (tmp_path / "_RocqProject").write_text("-Q . P\n")
+        (tmp_path / "Lib.v").write_text("Axiom add : False.\n")
+        subprocess.run(["rocq", "c", "-Q", ".", "P", "Lib.v"], cwd=tmp_path, check=True)
+        result = await rocq_verify(
+            proof="Require Import P.Lib.\nDefinition d := 0.\n"
+            "Theorem anything : d = 1.\nProof. destruct add. Qed.\n",
+            problem_name="anything",
+            problem_statement="Require Import P.Lib.\nDefinition d := 0.\n"
+            "Theorem anything : d = 1.\nAdmitted.\n",
+            workspace=str(tmp_path),
+        )
+        assert result["success"] is False
+        assert result["reason"] == "axiom_dependency"
+        assert "add : " in result["assumptions"][0]
+
     async def test_admitted_inside_module(
         self, workspace, admitted_proof, simple_problem_statement
     ):
@@ -2660,7 +2299,7 @@ class TestVerifyEnvelopeContract:
     async def test_axiom_failure_emits_reason_axiom_dependency(
         self, workspace, admitted_proof, simple_problem_statement
     ):
-        """A proof that depends on Admitted hits the suspicious-verdict path
+        """A proof that depends on Admitted hits the unproved-assumptions path
         in _build_assumptions_result; reason must be 'axiom_dependency'."""
         result = await rocq_verify(
             proof=admitted_proof,

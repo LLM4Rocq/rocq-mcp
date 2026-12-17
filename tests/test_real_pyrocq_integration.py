@@ -121,7 +121,7 @@ class TestRocqDiagRealPyrocq:
 
 
 # ---------------------------------------------------------------------------
-# §1.7 — not_found reason + cached available_in_file enrichment
+# §1.7 — not_found reason + available_in_file enrichment
 # ---------------------------------------------------------------------------
 
 
@@ -130,8 +130,7 @@ class TestNotFoundEnrichmentRealPyrocq:
 
     - ``reason == "not_found"`` (not the generic ``crashed``)
     - ``available_in_file`` populated with the file's real defined
-      names — proving ``_toc_names_cached`` works against a real pyrocq
-      and the §1.3 cache key (file + mtime) is correct.
+      names, read from a real pyrocq's toc.
     """
 
     @pytest.mark.asyncio
@@ -175,35 +174,3 @@ class TestNotFoundEnrichmentRealPyrocq:
             assert len(not_found) >= 1
         finally:
             _invalidate_pyrocq(ls)
-
-
-# ---------------------------------------------------------------------------
-# Multi-error walker against a real pyrocq-server
-# ---------------------------------------------------------------------------
-
-
-def test_resume_does_not_reopen_the_next_statement(tmp_path) -> None:
-    """Lemmas not separated by blank lines: after a1 fails, the walker must
-    resume before a2's statement, not after it (which would run a2 nested in
-    an open proof and make the later Module fail spuriously)."""
-    from pyrocq import Pyrocq
-
-    from rocq_mcp.proof_walk import collect_file_errors
-
-    source = (
-        "Lemma a1 : 1 = 2.\n"
-        "Proof. reflexivity. Qed.\n"
-        "Lemma a2 : 1 = 1.\n"
-        "Proof. reflexivity. Qed.\n"
-        "Module M.\n"
-        "Definition x := 1.\n"
-        "End M.\n"
-        "Lemma a3 : 2 = 2.\n"
-        "Proof. reflexivity. Qed.\n"
-    )
-    f = tmp_path / "walk.v"
-    f.write_text(source)
-    with Pyrocq(workspace=str(tmp_path)) as client:
-        errs = collect_file_errors(str(f), source, client)
-    assert errs is not None
-    assert [e.proof_name for e in errs] == ["a1"]

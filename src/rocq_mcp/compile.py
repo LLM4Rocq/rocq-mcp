@@ -31,7 +31,6 @@ from rocq_mcp.verify import (
     DefinitionInfo,
     parse_and_classify_assumptions,
     ProblemStructure,
-    verification_hint,
     _validate_rocq_identifier,
 )
 
@@ -40,6 +39,7 @@ from rocq_mcp.verify import (
 # etc.) in tests is visible here.  A bare ``from server import X``
 # would capture the value at import time, defeating monkeypatch.
 import rocq_mcp.server as _server
+from rocq_mcp.health import compiler_version
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -258,95 +258,6 @@ _COMPILER_POS_RE = re.compile(
     r'File "[^"]*", line (\d+), characters (\d+)-(\d+):\s*\n((?:Error|Warning):.*?)(?=File "|$)',
     re.DOTALL,
 )
-
-
-# Pattern → diagnostic-hint table for common configuration errors.
-# Each entry pairs a compiled regex against an error string with a
-# template.  Templates may reference named groups from the match
-# (``{name}``) to incorporate the offending identifier into the hint.
-#
-# Why this exists: the bare rocq c error tells the agent what failed
-# but not *why* — and the why is almost always a workspace/load-path
-# misconfiguration, not a proof bug.  Hints here steer the agent
-# toward fixing config instead of grinding tactics.
-_MISSING_LOAD_PATH_RE = re.compile(
-    r"Cannot find a physical path bound to logical path\s+(?P<name>[\w.]+)",
-    re.IGNORECASE,
-)
-_VERSION_MISMATCH_RE = re.compile(
-    r"makes inconsistent assumptions over library\s+(?P<library>[\w.]+)",
-    re.IGNORECASE,
-)
-# Prelude of the standard library: ``Coq.Init.Prelude`` up to Coq 8.x,
-# ``Corelib.Init.Prelude`` from Rocq 9.  Skew here means the toolchain
-# differs; skew over any other library means a stale dependency ``.vo``.
-_STDLIB_PRELUDE_RE = re.compile(r"^(?:Coq|Corelib|Stdlib)\.Init\.Prelude$")
-
-
-def _diagnostic_hint_for_error(error: str | None) -> str | None:
-    """Return an actionable diagnostic hint for *error*, or None.
-
-    Pattern-matches the rocq c error text against known configuration
-    failure modes (missing load path, ``.vo`` version skew) and names the
-    offending identifier when extractable.  Hints lead with a step the
-    agent can take from inside a tool call (``rocq_health`` /
-    ``rocq_switch``, editing the project file).
-
-    Callers attach the result as ``diagnostic_hint`` and drop the
-    recovery ``hint`` (``rocq_start`` at the error position cannot help
-    with a configuration error).
-
-    Returns None when *error* is empty or None, or when no pattern is
-    currently recognised.
-    """
-    if not error:
-        return None
-    m = _MISSING_LOAD_PATH_RE.search(error)
-    if m is not None:
-        # Strip the trailing sentence period that the regex's [\w.]+
-        # greedily captures — the user expects a clean logical name.
-        name = m.group("name").rstrip(".")
-        return (
-            f"Load-path mismatch: no -Q / -R mapping for logical "
-            f"path '{name}'. Add a line like '-Q <dir> {name}' to the "
-            f"workspace's _CoqProject (or _RocqProject), and verify "
-            f"<dir> exists and contains compiled .vo files; or check "
-            f"that the workspace points at the right project."
-        )
-    m = _VERSION_MISMATCH_RE.search(error)
-    if m is not None:
-        library = m.group("library").rstrip(".")
-        if _STDLIB_PRELUDE_RE.match(library):
-            return (
-                f"Probable Rocq version mismatch: a compiled dependency "
-                f"was built against a different standard library than "
-                f"the rocq c in use (over '{library}'). Call rocq_health "
-                f"to see the active toolchain; if it is not the one that "
-                f"built your dependencies, call rocq_switch to select "
-                f"the right opam switch, or rebuild the dependencies "
-                f"with the current toolchain."
-            )
-        return (
-            f"Stale compiled dependency: a .vo file was built against a "
-            f"different version of library '{library}'. Rebuild "
-            f"'{library}' and everything that depends on it (e.g. "
-            f"`dune build` or `make`); if the toolchain also changed, "
-            f"call rocq_health to check the active switch."
-        )
-    return None
-
-
-def _attach_diagnostic_hint(result_dict: dict[str, Any], error_text: str) -> None:
-    """Attach ``diagnostic_hint`` for a recognised config error.
-
-    Also drops the recovery ``hint``: re-opening the file at the error
-    position cannot fix a load-path or ``.vo`` version problem, so only
-    one of the two is ever present.
-    """
-    diagnostic_hint = _diagnostic_hint_for_error(error_text)
-    if diagnostic_hint:
-        result_dict["diagnostic_hint"] = diagnostic_hint
-        result_dict.pop("hint", None)
 
 
 def _byte_col_to_char(line_text: str | None, byte_col: int) -> int:
@@ -819,7 +730,6 @@ def _build_compile_result(
             "reason": "compile_error",
             "error": fallback,
         }
-        _attach_diagnostic_hint(fallback_result, fallback)
         if timing_field is not None:
             fallback_result["timing"] = timing_field
         return fallback_result
@@ -846,7 +756,6 @@ def _build_compile_result(
         )
     if timing_field is not None:
         result_dict["timing"] = timing_field
-    _attach_diagnostic_hint(result_dict, error_text)
     return result_dict
 
 
@@ -1236,74 +1145,14 @@ def _extract_source_range(
     return "\n".join(parts)
 
 
-def _flatten_toc_elements(elements: list[Any]) -> list[Any]:
-    """Flatten a tree of TocElements into a list, preserving order."""
-    result: list[Any] = []
-    for elem in elements:
-        result.append(elem)
-        if elem.children:
-            result.extend(_flatten_toc_elements(elem.children))
-    return result
-
-
-def _deduplicate_toc_elements(all_elements: list[Any]) -> list[Any]:
-    """Deduplicate and sort flattened toc elements.
-
-    Deduplicates in two passes:
-    1. By (name, start_line) — toc returns duplicate entries for
-       constructors/fields of the same inductive/record.
-    2. By full range tuple — mutual inductives share the same range.
-
-    Returns elements sorted by source position.
-    """
-    # Pass 1: deduplicate by (name, start_line)
-    seen: set[tuple[str | None, int]] = set()
-    unique_elements: list[Any] = []
-    for elem in all_elements:
-        name = elem.name.v if elem.name else None
-        start_line = elem.range.start.line if elem.range else -1
-        key = (name, start_line)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique_elements.append(elem)
-
-    # Pass 2: deduplicate by range (mutual inductives share same range)
-    seen_ranges: set[tuple[int, int, int, int]] = set()
-    deduped_elements: list[Any] = []
-    for elem in unique_elements:
-        if elem.range:
-            rng = (
-                elem.range.start.line,
-                elem.range.start.character,
-                elem.range.end.line,
-                elem.range.end.character,
-            )
-            if rng in seen_ranges:
-                continue
-            seen_ranges.add(rng)
-        deduped_elements.append(elem)
-
-    # Sort by source position
-    deduped_elements.sort(
-        key=lambda e: (
-            e.range.start.line if e.range else 0,
-            e.range.start.character if e.range else 0,
-        )
-    )
-
-    return deduped_elements
-
-
 def _toc_result_to_problem_structure(
     toc_result: Any, problem_statement: str
 ) -> ProblemStructure | None:
     """Pure transformation from pyrocq toc output to a ``ProblemStructure``.
 
-    Flattens / dedupes the toc tree, classifies each element, extracts
-    source text per definition, and computes the preamble (everything
-    before the first definition or theorem).  Returns ``None`` if the
-    toc result is empty.
+    Classifies each declaration, extracts source text per definition, and
+    computes the preamble (everything before the first definition or
+    theorem).  Returns ``None`` if the toc result is empty.
 
     Pure (no pyrocq, no I/O) so it can be unit-tested in isolation and
     runs *outside* the pyrocq lock.
@@ -1313,25 +1162,28 @@ def _toc_result_to_problem_structure(
 
     lines = problem_statement.split("\n")  # Rocq ends lines on "\n" only
 
-    all_elements: list[Any] = []
-    for _section_name, elements in toc_result:
-        all_elements.extend(_flatten_toc_elements(elements))
-    deduped_elements = _deduplicate_toc_elements(all_elements)
+    # Mutual declarations share their sentence's range: keep one chunk each.
+    seen_ranges: set[tuple[int, int, int, int]] = set()
+    elements: list[Any] = []
+    for elem in toc_result:
+        r = elem.range
+        key = (r.start.line, r.start.character, r.end.line, r.end.character)
+        if key not in seen_ranges:
+            seen_ranges.add(key)
+            elements.append(elem)
 
     definitions: list[DefinitionInfo] = []
     theorem_source: str = ""
     theorem_name: str | None = None
     first_def_line: int | None = None
 
-    for elem in deduped_elements:
-        name = elem.name.v if elem.name else None
+    for elem in elements:
+        name = elem.name
         detail = elem.detail
         category = classify_toc_detail(detail)
 
-        start_line = elem.range.start.line if elem.range else 0
-        start_char = elem.range.start.character if elem.range else 0
-        end_line = elem.range.end.line if elem.range else 0
-        end_char = elem.range.end.character if elem.range else 0
+        start_line, start_char = elem.range.start.line, elem.range.start.character
+        end_line, end_char = elem.range.end.line, elem.range.end.character
 
         try:
             source_text = _extract_source_range(
@@ -1365,9 +1217,9 @@ def _toc_result_to_problem_structure(
     first_significant_line = first_def_line
     if first_significant_line is None and theorem_source:
         # No shared defs -- use the theorem line as the boundary.
-        for elem in deduped_elements:
+        for elem in elements:
             cat = classify_toc_detail(elem.detail)
-            if cat == DefCategory.THEOREM and elem.range:
+            if cat == DefCategory.THEOREM:
                 first_significant_line = elem.range.start.line
                 break
     if first_significant_line is not None and first_significant_line > 0:
@@ -1462,16 +1314,18 @@ async def _extract_problem_structure(
 # ---------------------------------------------------------------------------
 
 
-def _build_assumptions_result(
-    verdict: str,
-    details: dict,
-    method: str,
-) -> dict[str, Any]:
-    """Map a parse_and_classify_assumptions verdict to a rocq_verify result dict.
+def _classify(stdout: str) -> dict[str, list[str]]:
+    """``parse_and_classify_assumptions`` for the configured compiler: names
+    are fully qualified from Rocq 9.2 (an unknown version counts as 9.2+)."""
+    version = compiler_version()
+    return parse_and_classify_assumptions(stdout, version is None or version >= (9, 2))
+
+
+def _build_assumptions_result(details: dict, method: str) -> dict[str, Any]:
+    """Map parse_and_classify_assumptions output to a rocq_verify result dict.
 
     Args:
-        verdict: One of "closed", "standard_only", "suspicious".
-        details: The details dict from parse_and_classify_assumptions.
+        details: The dict from parse_and_classify_assumptions.
         method: Verification method label ("module_m", "shared_defs", or "direct").
     """
     note_suffix = ""
@@ -1483,38 +1337,34 @@ def _build_assumptions_result(
     elif method == "direct":
         note_suffix = "Verified via direct compilation (no Module M sandbox). "
 
-    if verdict == "closed":
+    unproved = details["user_axioms"]
+    if unproved:
+        return {
+            "success": False,
+            "reason": "axiom_dependency",
+            "verification_method": method,
+            "error": (f"Proof depends on unproved assumptions: {'; '.join(unproved)}"),
+            "assumptions": unproved,
+            "hint": (
+                "The proof uses Admitted, admit, or declares custom axioms. "
+                "Provide a complete proof without these."
+            ),
+        }
+    classical = details["classical_axioms"]
+    if not classical:
         return {
             "success": True,
             "verification_method": method,
             "assumptions": [],
             **({"note": note_suffix.rstrip()} if note_suffix else {}),
         }
-    elif verdict == "standard_only":
-        note = (
-            note_suffix + "Proof uses standard axioms (e.g., classical logic, Reals)."
-        )
-        return {
-            "success": True,
-            "verification_method": method,
-            "assumptions": details["standard"],
-            "note": note,
-        }
-    else:  # "suspicious"
-        return {
-            "success": False,
-            "reason": "axiom_dependency",
-            "verification_method": method,
-            "error": (
-                "Proof depends on unproved assumptions: "
-                f"{', '.join(details['suspicious_names'])}"
-            ),
-            "assumptions": details["suspicious"],
-            "hint": (
-                "The proof uses Admitted, admit, or declares custom axioms. "
-                "Provide a complete proof without these."
-            ),
-        }
+    return {
+        "success": True,
+        "verification_method": method,
+        "assumptions": classical,
+        "note": note_suffix
+        + "Proof uses standard axioms (e.g., classical logic, Reals).",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1564,9 +1414,9 @@ def _try_direct_verification(
         return None
 
     # --- Parse Print Assumptions from proof (Run A stdout) ---
-    verdict, details = parse_and_classify_assumptions(result_a["stdout"])
-    if verdict == "suspicious":
-        return _build_assumptions_result(verdict, details, "direct")
+    details = _classify(result_a["stdout"])
+    if details["user_axioms"]:
+        return _build_assumptions_result(details, "direct")
 
     # --- Build and compile problem source (Run B) ---
     try:
@@ -1602,7 +1452,7 @@ def _try_direct_verification(
         }
 
     # Types match — return success with assumptions info
-    return _build_assumptions_result(verdict, details, "direct")
+    return _build_assumptions_result(details, "direct")
 
 
 # ---------------------------------------------------------------------------
@@ -1687,8 +1537,8 @@ def _run_phase1_module_m(
         )
 
     if result["returncode"] == 0:
-        verdict, details = parse_and_classify_assumptions(result["stdout"])
-        return (_build_assumptions_result(verdict, details, "module_m"), {})
+        details = _classify(result["stdout"])
+        return (_build_assumptions_result(details, "module_m"), {})
 
     # Phase 1 failed — build failure dict for Phase 2/3 fallback
     phase1_stderr = result["stderr"]
@@ -1709,7 +1559,6 @@ def _run_phase1_module_m(
         "success": False,
         "reason": "compile_error",
         "error": phase1_error,
-        "hint": verification_hint(phase1_stderr),
     }
     return (None, phase1_failure)
 
@@ -1805,8 +1654,8 @@ async def _run_phase2_shared_defs(
             phase1_failure,
         )
 
-    verdict2, details2 = parse_and_classify_assumptions(result2["stdout"])
-    return _build_assumptions_result(verdict2, details2, "shared_defs")
+    details2 = _classify(result2["stdout"])
+    return _build_assumptions_result(details2, "shared_defs")
 
 
 async def run_verify(

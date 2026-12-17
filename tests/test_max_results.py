@@ -38,7 +38,7 @@ def _patch_pyrocq_boundary(monkeypatch):
         def get_state_at_pos(self, path, line, col, timeout=None):
             return MockState([])
 
-        def set_workspace(self, debug=False, dir=""):
+        def set_workspace(self, dir=""):
             pass
 
     mock_pyrocq = MockPyrocq()

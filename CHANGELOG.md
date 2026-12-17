@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+Requires [pyrocq 0.2.0](https://github.com/LLM4Rocq/pyrocq/releases/tag/0.2.0) (`opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git#0.2.0`).
 
 ### Diagnostics
 
 - `rocq_check` reports `command_times_ms` (one entry per command) for a batch and on a failure; `rocq_step_multi` reports `time_ms` per tactic.
-- With [pyrocq 0.2](https://github.com/LLM4Rocq/pyrocq) (unreleased):
+- With pyrocq 0.2.0:
   - a failed command carries `error_span`: the part of it Rocq blames, when that is not the whole command;
   - `rocq_start` (and the proof-state capture after a failed `rocq_compile_file`) skips the bodies of the `Qed` proofs above its target, as `rocq c -vos` does: a start below a slow proof no longer pays for it. `skipped_proofs` counts them; their lemmas are admitted in the session and errors in them are not in `file_diagnostics`. `rocq_assumptions`, `rocq_query`, `rocq_toc` and `rocq_compile_file(mode="check")` still check every proof;
   - `rocq_start` reports `state_after` (position starts: the sentence the state comes after), `checked` (a start that spent 1s or more checking the file: how many sentences, how long, the slowest ones) and, on a timeout, `interrupted_at` (the sentence being checked);
@@ -27,7 +29,7 @@
 - Dependencies updated (`uv lock --upgrade`): fastmcp 4.2, mcp 2.3, pydantic 2.14. The development environment now installs on Python 3.15.
 - `rocq_check` gives each command the rest of the call's budget instead of an equal share: one slow command among many quick ones no longer times out ([#42](https://github.com/LLM4Rocq/rocq-mcp/issues/42)). `rocq_step_multi` gives each tactic an equal share of what is left, so time unused by quick tactics goes to slow ones while a diverging tactic cannot starve the ones after it.
 - A command or tactic stopped by pyrocq-server's budget is reported with `reason: "timeout"` (was `"tactic_failed"`).
-- A hard timeout kills pyrocq-server's whole process group (e.g. `ocamlopt` started by `native_compute`), with [pyrocq 0.1.1](https://github.com/LLM4Rocq/pyrocq/releases/tag/0.1.1), which starts the server in its own process group (#42). Requires pyrocq 0.1.1: `opam pin add pyrocq https://github.com/LLM4Rocq/pyrocq.git#0.1.1`.
+- A hard timeout kills pyrocq-server's whole process group (e.g. `ocamlopt` started by `native_compute`), with [pyrocq 0.1.1](https://github.com/LLM4Rocq/pyrocq/releases/tag/0.1.1), which starts the server in its own process group (#42).
 - A call orphaned by a hard timeout can no longer add a state of the killed server to the state table or the import cache, nor mark the workspace as sent to the new server (#42). A call whose server was restarted under it (e.g. by a concurrent `rocq_start(force_restart=True)`) reports `pyrocq_restarted: True`.
 
 ## 0.4.0

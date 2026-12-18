@@ -1068,3 +1068,39 @@ class TestCheckClamp:
 
         assert result["clamped_timeout"] == _server.ROCQ_QUERY_TIMEOUT_CAP
         assert captured["timeout"] == float(_server.ROCQ_QUERY_TIMEOUT_CAP)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode, clamped", [("check", True), ("full", False)])
+    async def test_compile_file_clamps_only_check(
+        self, monkeypatch, tmp_path, mode, clamped
+    ):
+        """Only ``mode="check"`` (pyrocq lock) clamps; ``"full"`` does not."""
+        from rocq_mcp.server import rocq_compile_file
+        from tests.conftest import _MockContext
+        import rocq_mcp.server as _server
+
+        captured: dict = {}
+
+        async def mock_run(**kwargs):
+            captured.update(kwargs)
+            return {"success": True}
+
+        monkeypatch.setattr(_server, "_validate_workspace", lambda ws: None)
+        monkeypatch.setattr(_server, "run_compile_file_with_state", mock_run)
+        over = _server.ROCQ_QUERY_TIMEOUT_CAP + 1000
+        monkeypatch.setattr(_server, "ROCQ_COMPILE_TIMEOUT", over + 1000)
+
+        result = await rocq_compile_file(
+            file="x.v",
+            workspace=str(tmp_path),
+            timeout=over,
+            mode=mode,
+            ctx=_MockContext({"pyrocq_client": None}),
+        )
+
+        if clamped:
+            assert result["clamped_timeout"] == _server.ROCQ_QUERY_TIMEOUT_CAP
+            assert captured["timeout"] == float(_server.ROCQ_QUERY_TIMEOUT_CAP)
+        else:
+            assert "clamped_timeout" not in result
+            assert captured["timeout"] == over

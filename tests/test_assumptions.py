@@ -1,9 +1,7 @@
 """Tests for the rocq_assumptions tool (run_assumptions).
 
-These tests mock run_query to avoid needing pyrocq — they test result
-formatting and the available_in_file enrichment.  rocq_assumptions
-is pure introspection (no classification); the verdict / classification
-fields live on rocq_verify.
+Unit tests mock ``_fetch_assumptions`` to avoid needing pyrocq: they test
+result formatting, the trust classes and the available_in_file enrichment.
 """
 
 from __future__ import annotations
@@ -18,398 +16,106 @@ from tests.conftest import PYROCQ_AVAILABLE
 _pyrocq_only = pytest.mark.skipif(not PYROCQ_AVAILABLE, reason="pyrocq not available")
 
 
+def _A(name, kind="axiom", ty=None):
+    from pyrocq import Assumption
+
+    return Assumption(name, kind, ty)
+
+
 class TestRunAssumptions:
-    """Unit tests for run_assumptions using mocked run_query."""
+    """Unit tests for run_assumptions with a mocked ``_fetch_assumptions``."""
 
     @pytest.fixture(autouse=True)
-    def _patch_run_query(self, monkeypatch):
-        """Patch run_query to avoid needing pyrocq."""
+    def _patch_fetch(self, monkeypatch):
         import rocq_mcp.interactive as _int
 
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
+        self._items: list = []
 
-        async def mock_run_query(command, preamble, workspace, lifespan_state, **kw):
-            self._last_query_kwargs = {
-                "command": command,
-                "preamble": preamble,
-                "workspace": workspace,
-                "file": kw.get("file", ""),
-            }
-            return self._query_result
+        async def mock_fetch(**kw):
+            self._last_kwargs = kw
+            return {"success": True, "assumptions": self._items}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
+
+    async def _run(self, name="thm", file="test.v"):
+        return await run_assumptions(
+            name=name, file=file, workspace="/tmp", lifespan_state={}
+        )
 
     @pytest.mark.asyncio
     async def test_closed_proof(self):
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="add_0_r",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
+        result = await self._run()
         assert result["success"] is True
+        assert result["theorem"] == "thm"
         assert result["assumptions"] == []
+        assert result["admitted"] == result["classical_axioms"] == []
+        assert result["untrusted"] == []
 
     @pytest.mark.asyncio
-    async def test_delegates_to_run_query_with_file(self):
-        """run_assumptions should call run_query with file=... and empty preamble."""
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        await run_assumptions(
-            name="my_thm",
-            file="proofs/test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert self._last_query_kwargs["file"] == "proofs/test.v"
-        assert self._last_query_kwargs["preamble"] == ""
+    async def test_forwards_cleaned_name_and_file(self):
+        await self._run(name="  Nat.add_comm  ", file="proofs/test.v")
+        assert self._last_kwargs["name"] == "Nat.add_comm"
+        assert self._last_kwargs["file"] == "proofs/test.v"
 
     @pytest.mark.asyncio
-    async def test_classical_axiom_returned_verbatim(self):
-        self._query_result = {
-            "success": True,
-            "output": (
-                "Axioms:\n"
-                "Coq.Logic.Classical_Prop.classic"
-                " : forall P : Prop, P \\/ ~ P"
-            ),
-        }
-        result = await run_assumptions(
-            name="my_thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert len(result["assumptions"]) == 1
-        assert "Coq.Logic.Classical_Prop.classic" in result["assumptions"][0]
+    async def test_qualified_stdlib_classical_axiom_is_classical(self):
+        self._items = [
+            _A("Stdlib.Logic.Classical_Prop.classic", ty="forall P : Prop, P \\/ ~ P")
+        ]
+        result = await self._run()
+        entry = "Stdlib.Logic.Classical_Prop.classic : forall P : Prop, P \\/ ~ P"
+        assert result["assumptions"] == [entry]
+        assert result["classical_axioms"] == [entry]
+        assert result["admitted"] == result["untrusted"] == []
 
     @pytest.mark.asyncio
-    async def test_user_axiom_returned_verbatim(self):
-        self._query_result = {
-            "success": True,
-            "output": "Axioms:\nmy_custom_axiom : False",
-        }
-        result = await run_assumptions(
-            name="bad_thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert any("my_custom_axiom" in a for a in result["assumptions"])
+    async def test_own_axiom_named_like_a_standard_one_is_untrusted(self):
+        """SOUNDNESS: a file's own ``Axiom add : False.`` used by a theorem
+        is qualified by the file's library path, never the primitive ``add``."""
+        self._items = [_A("Lib.add", ty="False"), _A("add", ty="False")]
+        result = await self._run()
+        assert result["classical_axioms"] == []
+        assert result["untrusted"] == ["Lib.add : False", "add : False"]
+
+    @pytest.mark.asyncio
+    async def test_admitted_and_flags(self):
+        self._items = [
+            _A("Lib.helper", "admitted", "False"),
+            _A("x", "variable", "nat"),
+            _A("guard", "guard"),
+        ]
+        result = await self._run()
+        assert result["admitted"] == ["Lib.helper : False"]
+        assert result["untrusted"] == ["x : nat", "guard"]
+        assert result["assumptions"] == ["Lib.helper : False", "x : nat", "guard"]
 
     @pytest.mark.asyncio
     async def test_empty_name(self):
-        result = await run_assumptions(
-            name="",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
+        result = await self._run(name="")
         assert result["success"] is False
         assert "empty" in result["error"].lower()
 
     @pytest.mark.asyncio
     async def test_whitespace_name(self):
-        result = await run_assumptions(
-            name="   ",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
+        result = await self._run(name="   ")
         assert result["success"] is False
-        assert "empty" in result["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_query_failure_propagated(self):
-        self._query_result = {
-            "success": False,
-            "error": "Unknown reference: bogus",
-        }
-        result = await run_assumptions(
-            name="bogus",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is False
-        assert "bogus" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_result_includes_raw_output(self):
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert "raw_output" in result
-        assert "Closed" in result["raw_output"]
-
-    @pytest.mark.asyncio
-    async def test_fetching_opaque_proofs_notices_stripped(self):
-        """``Fetching opaque proofs from disk for X`` Notice lines are filtered
-        from ``raw_output`` before parse; the real assumptions answer is
-        preserved and the response stays small on mathcomp-heavy proofs.
-        """
-        self._query_result = {
-            "success": True,
-            "output": (
-                "Fetching opaque proofs from disk for mathcomp.ssreflect.ssrnat\n"
-                "Fetching opaque proofs from disk for mathcomp.ssreflect.eqtype\n"
-                "Fetching opaque proofs from disk for mathcomp.ssreflect.seq\n"
-                "Axioms:\n"
-                "classic : forall P : Prop, P \\/ ~ P\n"
-            ),
-        }
-        result = await run_assumptions(
-            name="thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert "Fetching opaque proofs" not in result["raw_output"]
-        assert "Axioms:" in result["raw_output"]
-        assert "classic" in result["raw_output"]
-        # The structured field is unaffected — it was already populated
-        # from the Axioms: block, not the loader notices.
-        assert result["assumptions"] == ["classic : forall P : Prop, P \\/ ~ P"]
-
-    @pytest.mark.asyncio
-    async def test_fetching_opaque_proofs_colon_form_stripped(self):
-        """Coq's newer emission shape ``Fetching opaque proofs from disk: X``
-        is filtered too.
-
-        This shape was reported in field feedback: the colon form has a
-        ``" : "`` substring that the parser was happily absorbing as an
-        axiom, surfacing a fake ``"Fetching opaque proofs from disk"``
-        entry and burying the real axioms.  The regex now matches the
-        prefix only (no required delimiter); the parser has a complementary
-        whitespace-in-name guard.
-        """
-        self._query_result = {
-            "success": True,
-            "output": (
-                "Fetching opaque proofs from disk : mathcomp/ssreflect/ssrnat.vo\n"
-                "Fetching opaque proofs from disk : mathcomp/ssreflect/eqtype.vo\n"
-                "Axioms:\n"
-                "classic : forall P : Prop, P \\/ ~ P\n"
-            ),
-        }
-        result = await run_assumptions(
-            name="thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert "Fetching opaque proofs" not in result["raw_output"]
-        # Most importantly: the structured field must not contain the leaked
-        # pseudo-axiom even if a future Coq emission shape sneaks past the
-        # regex — the parser guard is the second line of defense.
-        assert result["assumptions"] == ["classic : forall P : Prop, P \\/ ~ P"]
-
-    @pytest.mark.asyncio
-    async def test_result_includes_theorem_name(self):
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="my_theorem",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["theorem"] == "my_theorem"
 
     @pytest.mark.asyncio
     async def test_invalid_identifier_rejected(self):
-        """Names with special characters should be rejected."""
-        result = await run_assumptions(
-            name="foo; bar",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
+        result = await self._run(name="bad name!")
         assert result["success"] is False
-        assert "invalid" in result["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_qualified_name_accepted(self):
-        """Fully qualified names like Nat.add_comm should be accepted."""
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="Nat.add_comm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert result["theorem"] == "Nat.add_comm"
-
-    @pytest.mark.asyncio
-    async def test_mixed_axioms_returned_verbatim(self):
-        """All assumptions appear in the same flat list — no classification."""
-        self._query_result = {
-            "success": True,
-            "output": (
-                "Axioms:\n"
-                "Coq.Logic.Classical_Prop.classic"
-                " : forall P : Prop, P \\/ ~ P\n"
-                "my_custom_axiom : False"
-            ),
-        }
-        result = await run_assumptions(
-            name="mixed_thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        joined = "\n".join(result["assumptions"])
-        assert "Coq.Logic.Classical_Prop.classic" in joined
-        assert "my_custom_axiom" in joined
-        # No classification fields anywhere on the response.
-        for legacy_key in (
-            "verdict",
-            "admitted",
-            "classical_axioms",
-            "user_axioms",
-            "standard_assumptions",
-        ):
-            assert legacy_key not in result
-
-    @pytest.mark.asyncio
-    async def test_name_with_leading_trailing_whitespace(self):
-        """Name with leading/trailing spaces should be trimmed and accepted."""
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="  add_0_r  ",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-        assert result["theorem"] == "add_0_r"
+        assert "Invalid identifier" in result["error"]
 
     @pytest.mark.asyncio
     async def test_name_with_prime(self):
-        """Rocq identifiers with primes (apostrophes) should be accepted."""
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        result = await run_assumptions(
-            name="add_0_r'",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_parse_exception_returns_error(self, monkeypatch):
-        """If the raw assumptions parser raises, return error with the
-        unified envelope (success/error/reason) and round-trip the
-        failure into recent_errors so rocq_diag surfaces it."""
-        from collections import deque
-
-        self._query_result = {
-            "success": True,
-            "output": "some unparseable garbage",
-        }
-        import rocq_mcp.verify as _verify
-
-        def _bad_parse(*args, **kwargs):
-            raise ValueError("parse failed")
-
-        monkeypatch.setattr(_verify, "_parse_assumptions_raw", _bad_parse)
-
-        ls = {"recent_errors": deque(maxlen=10)}
-        result = await run_assumptions(
-            name="thm",
-            file="test.v",
-            workspace="/tmp",
-            lifespan_state=ls,
-        )
-        assert result["success"] is False
-        assert result["reason"] == "crashed"
-        assert "parse" in result["error"].lower()
-        assert "raw_output" in result
-        # The same reason must reach recent_errors.
-        recorded = [
-            e
-            for e in ls["recent_errors"]
-            if e.get("tool") == "rocq_assumptions" and e.get("reason") == "crashed"
-        ]
-        assert len(recorded) == 1
-
-    @pytest.mark.asyncio
-    async def test_no_classification_fields_on_success(self):
-        """Confirm rocq_assumptions never emits classifier fields — this is
-        introspection, not a trust decision (rocq_verify owns that)."""
-        self._query_result = {
-            "success": True,
-            "output": "Closed under the global context",
-        }
-        r = await run_assumptions(
-            name="thm", file="test.v", workspace="/tmp", lifespan_state={}
-        )
-        for legacy_key in (
-            "verdict",
-            "admitted",
-            "classical_axioms",
-            "user_axioms",
-            "standard_assumptions",
-        ):
-            assert legacy_key not in r
+        assert (await self._run(name="add_0_r'"))["success"] is True
 
     @pytest.mark.asyncio
     async def test_empty_file_rejected(self):
-        """Empty file parameter should be rejected before reaching run_query."""
-        result = await run_assumptions(
-            name="my_thm",
-            file="",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is False
-        assert "required" in result["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_whitespace_file_rejected(self):
-        """Whitespace-only file parameter should be rejected."""
-        result = await run_assumptions(
-            name="my_thm",
-            file="   ",
-            workspace="/tmp",
-            lifespan_state={},
-        )
-        assert result["success"] is False
-        assert "required" in result["error"].lower()
+        for f in ("", "   "):
+            result = await self._run(file=f)
+            assert result["success"] is False
+            assert "required" in result["error"].lower()
 
 
 # ---------------------------------------------------------------------------
@@ -448,14 +154,44 @@ class TestAssumptionsFileModeIntegration:
         assert result["assumptions"] == []
 
     @pytest.mark.asyncio
-    async def test_module_child_qualified_in_available_in_file(
+    async def test_own_axiom_untrusted_and_stdlib_axiom_classical(
         self, workspace, lifespan_state
     ):
-        """End-to-end: a typo'd theorem name in a file containing a Module
-        must produce ``available_in_file`` with the Module-qualified form
-        (``M.foo`` not bare ``foo``) so the agent can address it
-        directly.  Notation entries must be filtered out — their syntax
-        keys would only confuse the agent."""
+        """End to end: ``Axiom add : False.`` is untrusted (kernel name,
+        qualified by the file's library), ``Stdlib`` classic is classical."""
+        (Path(workspace) / "assumptions_axioms.v").write_text(
+            "From Stdlib Require Import Classical.\n"
+            "Axiom add : False.\n"
+            "Theorem bad : 1 = 2.\nProof. destruct add. Qed.\n"
+            "Theorem em : forall P : Prop, P \\/ ~ P.\nProof. exact classic. Qed.\n"
+            "Lemma half : True.\nProof. Admitted.\n"
+        )
+        kw = dict(
+            file="assumptions_axioms.v",
+            workspace=str(workspace),
+            lifespan_state=lifespan_state,
+        )
+        bad = await run_assumptions(name="bad", **kw)
+        assert bad["classical_axioms"] == []
+        assert len(bad["untrusted"]) == 1
+        assert bad["untrusted"][0].endswith("add : Corelib.Init.Logic.False") or (
+            bad["untrusted"][0].endswith("add : False")
+        )
+        em = await run_assumptions(name="em", **kw)
+        assert [a.split(" : ")[0] for a in em["classical_axioms"]] == [
+            "Stdlib.Logic.Classical_Prop.classic"
+        ]
+        assert em["untrusted"] == []
+        half = await run_assumptions(name="half", **kw)
+        assert len(half["admitted"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_available_in_file_lists_names_unqualified_in_file_order(
+        self, workspace, lifespan_state
+    ):
+        """End-to-end: a typo'd theorem name yields ``available_in_file``
+        with the file's names, unqualified and in file order; Notation
+        entries are filtered out."""
         vfile = Path(workspace) / "qualified_avail.v"
         vfile.write_text(
             "Module Outer.\n"
@@ -468,22 +204,19 @@ class TestAssumptionsFileModeIntegration:
             'Notation "x +! y" := (x + y) (at level 50).\n'
             "Definition top := 0.\n"
         )
-        # Ask for a typo to trigger the available_in_file enrichment path.
         result = await run_assumptions(
-            name="depe",  # typo for Outer.Inner.deep
+            name="depe",
             file="qualified_avail.v",
             workspace=str(workspace),
             lifespan_state=lifespan_state,
         )
         assert result["success"] is False
-        names = set(result.get("available_in_file", []))
-        # Module children carry the full path; bare top-level definition
-        # stays bare; the Notation entry is filtered out.
-        assert "Outer.Inner.deep" in names
-        assert "Outer.shallow" in names
-        assert "top" in names
-        assert "deep" not in names  # bare form must NOT appear
-        assert "shallow" not in names
+        names = result.get("available_in_file", [])
+        assert [n for n in names if n in ("shallow", "deep", "top")] == [
+            "shallow",
+            "deep",
+            "top",
+        ]
         assert "x +! y" not in names
 
 
@@ -582,26 +315,26 @@ class TestRocqAssumptionsWrapper:
 
 
 class TestAssumptionsAvailableInFile:
-    """When run_query fails (e.g. theorem not found), run_assumptions should
+    """When the assumptions fetch fails (e.g. theorem not found), run_assumptions should
     attach ``available_in_file`` populated by the cached pyrocq.toc lookup.
 
-    These tests mock both ``run_query`` and ``_fetch_available_in_file`` so
+    These tests mock both ``_fetch_assumptions`` and ``_fetch_available_in_file`` so
     they don't need a real pyrocq.
     """
 
     @pytest.mark.asyncio
     async def test_failure_attaches_available_in_file(self, monkeypatch):
-        """A failed run_query response must be augmented with the
+        """A failed fetch response must be augmented with the
         capped name list returned by ``_fetch_available_in_file``."""
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {"success": False, "error": "Reference foo not found."}
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile(["alpha", "foo_bar", "zeta"], False, 3)
+            return {"available_in_file": ["alpha", "foo_bar", "zeta"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -613,28 +346,23 @@ class TestAssumptionsAvailableInFile:
 
         assert result["success"] is False
         assert result["available_in_file"] == ["alpha", "foo_bar", "zeta"]
-        assert "available_in_file_truncated" not in result
         assert "available_in_file_total" not in result
-        assert "available_in_file_limit" not in result
 
     @pytest.mark.asyncio
-    async def test_failure_attaches_truncation_marker_when_over_limit(
-        self, monkeypatch
-    ):
-        """When the helper signals truncation, marker fields propagate
-        — including ``available_in_file_limit`` which surfaces the
-        active cap so the agent never has to guess it.
-        """
+    async def test_failure_attaches_total_when_over_limit(self, monkeypatch):
+        """The helper's ``available_in_file_total`` propagates."""
         import rocq_mcp.interactive as _int
-        from rocq_mcp.interactive import _DEFAULT_TOC_LIMIT
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {"success": False, "error": "Reference foo not found."}
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile(["a", "b", "c"], True, 1234)
+            return {
+                "available_in_file": ["a", "b", "c"],
+                "available_in_file_total": 1234,
+            }
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -646,25 +374,20 @@ class TestAssumptionsAvailableInFile:
 
         assert result["success"] is False
         assert result["available_in_file"] == ["a", "b", "c"]
-        assert result["available_in_file_truncated"] is True
         assert result["available_in_file_total"] == 1234
-        assert result["available_in_file_limit"] == _DEFAULT_TOC_LIMIT
-        # Sanity: the value matches the documented cap (500) so test
-        # output catches accidental cap drift.
-        assert result["available_in_file_limit"] == 500
 
     @pytest.mark.asyncio
     async def test_failure_skips_field_when_helper_returns_empty(self, monkeypatch):
         """No symbols → no field; the failure response is otherwise unchanged."""
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {"success": False, "error": "Reference foo not found."}
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile([], False, 0)
+            return {}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -676,24 +399,22 @@ class TestAssumptionsAvailableInFile:
 
         assert result["success"] is False
         assert "available_in_file" not in result
-        assert "available_in_file_truncated" not in result
-        assert "available_in_file_total" not in result
 
     @pytest.mark.asyncio
     async def test_success_does_not_attach_field(self, monkeypatch):
         """Success path is untouched — ``available_in_file`` only on failures."""
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
-            return {"success": True, "output": "Closed under the global context"}
+        async def mock_fetch(**kwargs):
+            return {"success": True, "assumptions": []}
 
         called = {"count": 0}
 
         async def mock_fetch_available(**kwargs):
             called["count"] += 1
-            return _int._AvailableInFile(["something"], False, 1)
+            return {"available_in_file": ["something"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -721,7 +442,7 @@ class TestAssumptionsAvailableInFile:
         """
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {
                 "success": False,
                 "error": "Pyrocq timed out / lock contended / OOM.",
@@ -732,9 +453,9 @@ class TestAssumptionsAvailableInFile:
 
         async def mock_fetch_available(**kwargs):
             called["count"] += 1
-            return _int._AvailableInFile(["should_not_appear"], False, 1)
+            return {"available_in_file": ["should_not_appear"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -760,7 +481,7 @@ class TestAssumptionsAvailableInFile:
         """
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {
                 "success": False,
                 "error": "Pyrocq process died.",
@@ -772,9 +493,9 @@ class TestAssumptionsAvailableInFile:
 
         async def mock_fetch_available(**kwargs):
             called["count"] += 1
-            return _int._AvailableInFile(["should_not_appear"], False, 1)
+            return {"available_in_file": ["should_not_appear"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         result = await run_assumptions(
@@ -792,7 +513,7 @@ class TestAssumptionsAvailableInFile:
 
     @pytest.mark.asyncio
     async def test_typo_failure_records_not_found_reason(self, monkeypatch):
-        """When ``run_query`` failed on a typo'd theorem name (the file
+        """When the fetch failed on a typo'd theorem name (the file
         IS valid, the name is not), ``run_assumptions`` must override
         the propagated reason to ``"not_found"`` AND record a
         ``rocq_diag``-visible entry under that reason.  Otherwise the
@@ -802,7 +523,7 @@ class TestAssumptionsAvailableInFile:
         from collections import deque
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {
                 "success": False,
                 "error": "Reference fool_bound not found.",
@@ -810,9 +531,9 @@ class TestAssumptionsAvailableInFile:
             }
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile(["alpha", "fuel_bound", "zeta"], False, 3)
+            return {"available_in_file": ["alpha", "fuel_bound", "zeta"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         recent_errors: deque = deque(maxlen=10)
@@ -846,7 +567,7 @@ class TestAssumptionsAvailableInFile:
         the ``rocq_assumptions/not_found`` entry — the underlying live
         RocqError must NOT also appear as ``rocq_query/crashed``.
 
-        Under the auto_record=False contract, ``run_query`` propagates
+        Under the auto_record=False contract, the fetch propagates
         the failure dict without pushing into ``recent_errors``; the
         record happens once here at the ``rocq_assumptions`` layer with
         the right tool / reason attribution.  The mock therefore does
@@ -854,10 +575,9 @@ class TestAssumptionsAvailableInFile:
         from collections import deque
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             # auto_record=False contract: the inner call propagates the
             # failure dict but does not touch recent_errors.
-            assert kwargs.get("auto_record") is False
             return {
                 "success": False,
                 "error": "Reference fool_bound not found.",
@@ -865,9 +585,9 @@ class TestAssumptionsAvailableInFile:
             }
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile(["fuel_bound"], False, 1)
+            return {"available_in_file": ["fuel_bound"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         recent_errors: deque = deque(maxlen=10)
@@ -893,13 +613,13 @@ class TestAssumptionsAvailableInFile:
         self, monkeypatch
     ):
         """If a future caller already set ``reason="not_found"`` (e.g.
-        run_query learned to do its own classification), we must NOT
+        the fetch learned to do its own classification), we must NOT
         double-record into the recent_errors buffer.  Idempotency check.
         """
         from collections import deque
         import rocq_mcp.interactive as _int
 
-        async def mock_run_query(**kwargs):
+        async def mock_fetch(**kwargs):
             return {
                 "success": False,
                 "error": "Reference foo not found.",
@@ -907,9 +627,9 @@ class TestAssumptionsAvailableInFile:
             }
 
         async def mock_fetch_available(**kwargs):
-            return _int._AvailableInFile(["alpha", "foo_bar"], False, 2)
+            return {"available_in_file": ["alpha", "foo_bar"]}
 
-        monkeypatch.setattr(_int, "run_query", mock_run_query)
+        monkeypatch.setattr(_int, "_fetch_assumptions", mock_fetch)
         monkeypatch.setattr(_int, "_fetch_available_in_file", mock_fetch_available)
 
         recent_errors: deque = deque(maxlen=10)
@@ -931,324 +651,3 @@ class TestAssumptionsAvailableInFile:
             if e.get("tool") == "rocq_assumptions" and e.get("reason") == "not_found"
         ]
         assert len(not_found_entries) == 0
-
-
-# ---------------------------------------------------------------------------
-# Tests for ``_collect_toc_names`` (pure helper, no pyrocq).
-# ---------------------------------------------------------------------------
-
-
-class TestCollectTocNames:
-    def test_empty_toc(self):
-        from rocq_mcp.interactive import _collect_toc_names
-
-        assert _collect_toc_names([]) == []
-        assert _collect_toc_names(None) == []
-
-    def test_flattens_nested_children(self):
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, children=None):
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Theorem",
-                kind=0,
-                range=None,
-                children=children,
-            )
-
-        toc = [
-            (
-                "main",
-                [
-                    _e("a"),
-                    _e("b", children=[_e("b_inner1"), _e("b_inner2")]),
-                    _e("c"),
-                ],
-            )
-        ]
-        names = _collect_toc_names(toc)
-        assert set(names) == {"a", "b", "b_inner1", "b_inner2", "c"}
-
-    def test_skips_unnamed_but_recurses(self):
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        unnamed = SimpleNamespace(
-            name=None,
-            detail="Section",
-            kind=0,
-            range=None,
-            children=[
-                SimpleNamespace(
-                    name=SimpleNamespace(v="inner"),
-                    detail="Theorem",
-                    kind=0,
-                    range=None,
-                    children=None,
-                )
-            ],
-        )
-        names = _collect_toc_names([("main", [unnamed])])
-        assert names == ["inner"]
-
-    def test_filters_notation_entries(self):
-        """Notation/Infix entries have syntax keys (`x + y`) as names —
-        useless as `name=` arguments, must be dropped."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, detail):
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail=detail,
-                kind=0,
-                range=None,
-                children=None,
-            )
-
-        toc = [
-            (
-                "main",
-                [
-                    _e("real_def", "Definition"),
-                    _e("x + y", "Notation"),
-                    _e("x ?? y", "Infix"),
-                    _e("real_thm", "Theorem"),
-                ],
-            )
-        ]
-        names = _collect_toc_names(toc)
-        assert set(names) == {"real_def", "real_thm"}
-
-    def test_qualifies_module_children_when_source_given(self):
-        """When a Rocq source is provided, definitions inside Module M get
-        qualified as ``M.foo`` so the agent can address them."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # Source layout (0-based lines):
-        # 0: Module Outer.
-        # 1:   Module Inner.
-        # 2:     Definition deep := 99.
-        # 3:   End Inner.
-        # 4:   Definition shallow := 1.
-        # 5: End Outer.
-        # 6: Definition top := 0.
-        source = (
-            "Module Outer.\n"
-            "  Module Inner.\n"
-            "    Definition deep := 99.\n"
-            "  End Inner.\n"
-            "  Definition shallow := 1.\n"
-            "End Outer.\n"
-            "Definition top := 0.\n"
-        )
-        toc = [
-            ("deep", [_e("deep", 2)]),
-            ("shallow", [_e("shallow", 4)]),
-            ("top", [_e("top", 6)]),
-        ]
-        names = _collect_toc_names(toc, source=source)
-        assert set(names) == {"Outer.Inner.deep", "Outer.shallow", "top"}
-
-    def test_section_children_not_qualified(self):
-        """Coq sections do NOT introduce a namespace qualifier — Section
-        members must be emitted as bare names."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # Section S. Definition x := 1. End S.
-        source = "Section S.\n  Definition x := 1.\nEnd S.\n"
-        toc = [("x", [_e("x", 1)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["x"]
-
-    def test_module_type_also_qualifies(self):
-        """Module Type members are addressable as MT.foo from outside,
-        so they MUST be qualified."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line, detail="Parameter"):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail=detail,
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # Module Type MT. Parameter p : nat. End MT.
-        source = "Module Type MT.\n  Parameter p : nat.\nEnd MT.\n"
-        toc = [("p", [_e("p", 1)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["MT.p"]
-
-    def test_qualification_skips_module_open_in_comment(self):
-        """A 'Module X.' inside a comment must NOT open a region — the
-        comment scrubber preserves line numbers so subsequent ranges
-        still align correctly."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # Line 0: comment claiming Module M.   Line 1: real def.
-        # Confirms the region scanner does not treat the comment as a
-        # real Module opener — `top` stays bare.
-        source = "(* Module M. *)\nDefinition top := 0.\n"
-        toc = [("top", [_e("top", 1)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["top"]
-
-    def test_declarative_one_liner_does_not_corrupt_parent_qualifier(self):
-        """``Module M : MT.`` is a declarative
-        one-liner: it has no body and no ``End M.``.  The opener regex
-        cannot distinguish it from a real opener, so it gets pushed
-        onto the stack.  When ``End Outer.`` later fires, we must scan
-        down the stack for the matching name (rather than checking only
-        the top), or ``Outer`` is silently dropped from regions and
-        ``Sibling.x`` ends up qualified bare instead of as
-        ``Outer.Sibling.x``."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # 0: Module Outer.
-        # 1:   Module M : MT.            (one-liner, no End)
-        # 2:   Module Sibling.
-        # 3:     Definition x := 1.
-        # 4:   End Sibling.
-        # 5: End Outer.
-        source = (
-            "Module Outer.\n"
-            "  Module M : MT.\n"
-            "  Module Sibling.\n"
-            "    Definition x := 1.\n"
-            "  End Sibling.\n"
-            "End Outer.\n"
-        )
-        toc = [("x", [_e("x", 3)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["Outer.Sibling.x"]
-
-    def test_module_assignment_one_liner_no_corruption(self):
-        """Same bug class via ``Module M := SomeMod.`` (functor application
-        / module aliasing).  Also has no body and no ``End``."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # 0: Module Outer.
-        # 1:   Module M := SomeMod.
-        # 2:   Definition y := 0.
-        # 3: End Outer.
-        source = (
-            "Module Outer.\n"
-            "  Module M := SomeMod.\n"
-            "  Definition y := 0.\n"
-            "End Outer.\n"
-        )
-        toc = [("y", [_e("y", 2)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["Outer.y"]
-
-    def test_top_level_one_liner_does_not_break_subsequent_regions(self):
-        """A declarative one-liner at the top level leaks onto the open
-        stack but should not corrupt any subsequent module's qualifier."""
-        from rocq_mcp.interactive import _collect_toc_names
-        from types import SimpleNamespace
-
-        def _e(name, line):
-            r = SimpleNamespace(
-                start=SimpleNamespace(line=line, character=0),
-                end=SimpleNamespace(line=line, character=0),
-            )
-            return SimpleNamespace(
-                name=SimpleNamespace(v=name),
-                detail="Definition",
-                kind=0,
-                range=r,
-                children=None,
-            )
-
-        # 0: Module M := SomeMod.       (one-liner, top-level, no End)
-        # 1: Module Real.
-        # 2:   Definition x := 1.
-        # 3: End Real.
-        source = (
-            "Module M := SomeMod.\n"
-            "Module Real.\n"
-            "  Definition x := 1.\n"
-            "End Real.\n"
-        )
-        toc = [("x", [_e("x", 2)])]
-        names = _collect_toc_names(toc, source=source)
-        assert names == ["Real.x"]

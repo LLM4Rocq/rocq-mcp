@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -33,8 +34,12 @@ def is_rocq_qualified_name(name: str) -> bool:
 
 
 # Block to reset printing flags after Module M, ensuring Print Assumptions
-# output matches our parser's expected format.
+# output matches our parser's expected format.  Fully qualified names: an
+# axiom of an imported user library must not print as its bare name.  The
+# flag exists from Rocq 9.2; before, it is ignored with a warning and names
+# print shortest (see ``_is_standard_axiom``).
 _PRINT_RESET_BLOCK = (
+    "Set Printing Fully Qualified.\n"
     "Unset Printing All.\n"
     "Unset Printing Universes.\n"
     "Set Printing Width 120.\n"
@@ -579,12 +584,8 @@ def build_shared_defs_verification_source(
 # Axiom whitelist
 # ---------------------------------------------------------------------------
 
-# Whitelist of known safe axioms by short name (last dot-separated component).
-# Print Assumptions outputs axiom names in various forms:
-#   - Unqualified: "classic"
-#   - Fully qualified: "Coq.Logic.Classical_Prop.classic"
-#   - Module-qualified (no stdlib prefix): "ClassicalDedekindReals.sig_forall_dec"
-# We match on short name AND verify the qualified prefix is safe.
+# Whitelist of the standard axioms by last name component (see
+# ``_is_standard_axiom``).
 
 _KNOWN_SAFE_AXIOMS: set[str] = {
     # --- Classical logic ---
@@ -692,13 +693,22 @@ _KNOWN_SAFE_AXIOMS: set[str] = {
     "cid",  # constructive indefinite description           (boolp)
 }
 
-# Standard library module prefixes. Axioms qualified with these are safe.
-_STDLIB_PREFIXES: tuple[str, ...] = ("Coq.", "Rocq.", "Stdlib.", "Corelib.")
+# Fully qualified prefixes of the libraries whose axioms are trusted.
+_TRUSTED_PREFIXES: tuple[str, ...] = (
+    "Coq.",
+    "Rocq.",
+    "Stdlib.",
+    "Corelib.",
+    # mathcomp.classical re-exports the stdlib axioms and adds EM, pselect, cid.
+    "mathcomp.classical.boolp.",
+    "mathcomp.classical.classical_sets.",
+)
 
-# Known stdlib module names that Print Assumptions outputs WITHOUT the full
-# Stdlib./Coq./Corelib. prefix. E.g., "ClassicalDedekindReals.sig_forall_dec"
-# instead of "Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec".
-_STDLIB_MODULE_PREFIXES: tuple[str, ...] = (
+
+# Rocq < 9.2 prints the shortest name: bare (``classic``) or under its
+# module (``ClassicalDedekindReals.sig_forall_dec``).  The standard modules
+# whose axioms print that way.
+_SHORT_NAME_MODULE_PREFIXES: tuple[str, ...] = (
     "ClassicalDedekindReals.",  # Dedekind reals axioms
     "FunctionalExtensionality.",  # functional extensionality
     "Eqdep.Eq_rect_eq.",  # eq_rect_eq / UIP (via JMeq)
@@ -711,7 +721,6 @@ _STDLIB_MODULE_PREFIXES: tuple[str, ...] = (
     "PropExtensionality.",  # propositional_extensionality
     "Raxioms.",  # R, Rplus, Rmult, etc.
     "Ensembles.",  # Extensionality_Ensembles
-    # Primitive types and operations (kernel-level axioms)
     "PrimInt63.",  # int, add, sub, mul, div, mod, eqb, ltb, leb, ...
     "Uint63Axioms.",  # add_spec, sub_spec, ..., eqb_correct, eqb_refl, of_to_Z
     "PrimFloat.",  # float, add, sub, mul, div, sqrt, eqb, ltb, leb, ...
@@ -719,49 +728,52 @@ _STDLIB_MODULE_PREFIXES: tuple[str, ...] = (
     "PrimString.",  # string, cat, length, compare
     "FloatOps.",  # float operation specs
     "FloatAxioms.",  # float axiom specs
-    # mathcomp.classical (commonly used by analysis/finmap proofs;
-    # re-exports stdlib axioms under their stdlib short names plus a
-    # few mathcomp-specific short names: EM, pselect, cid).
-    "mathcomp.classical.boolp.",
-    "mathcomp.classical.classical_sets.",
-    # NOTE: bare ``boolp.`` / ``classical_sets.`` are intentionally NOT
-    # in this list.  Together with the 2-char short name ``EM`` in the
-    # whitelist, a workspace-supplied ``boolp.v`` containing
-    # ``Axiom EM : False.`` would have been auto-trusted by rocq_verify
-    # Phase 3 (no Module M wrapping; the proof-source ``\bAxiom\b``
-    # block does not see what ``Require Import`` pulls in).  Require the
-    # full ``mathcomp.classical.boolp.`` qualifier instead.
 )
 
 
-def _axiom_short_name(qualified_name: str) -> str:
-    """Extract short name: 'Coq.Logic.Classical_Prop.classic' -> 'classic'."""
-    return qualified_name.rsplit(".", 1)[-1]
+def _is_standard_axiom(name: str, fully_qualified: bool = True) -> bool:
+    """Whether *name*, as ``Print Assumptions`` printed it, is a standard axiom.
 
+    *fully_qualified* (Rocq 9.2+, and pyrocq's kernel names): exact, a
+    trusted library prefix and a whitelisted last component.  An unqualified
+    or user-qualified name (``add``, ``M.classic``, ``boolp.EM``) is never
+    trusted: a user's ``Axiom add : False.`` must not pass as the
+    primitive-integer ``add``.
 
-def _is_standard_axiom(name: str) -> bool:
-    """Check if an axiom name refers to a known standard library axiom.
-
-    For qualified names (containing dots): the prefix must be from a known
-    stdlib module AND the short name must be in the whitelist.
-
-    For unqualified names: accepted if the short name is in the whitelist.
-
-    Print Assumptions outputs axiom names in various forms:
-      - "classic" (unqualified)
-      - "Coq.Logic.Classical_Prop.classic" (fully qualified with stdlib prefix)
-      - "ClassicalDedekindReals.sig_forall_dec" (module-qualified, no stdlib prefix)
-    All three forms are handled.
+    Otherwise (Rocq < 9.2, shortest names): a whitelisted last component,
+    bare or under a trusted prefix or a standard module.  Short names are
+    ambiguous, so a library's own axiom named like a standard one passes.
     """
-    short = _axiom_short_name(name)
-    if short not in _KNOWN_SAFE_AXIOMS:
+    if name.rsplit(".", 1)[-1] not in _KNOWN_SAFE_AXIOMS:
         return False
-    if "." not in name:
-        return True
-    # Qualified: must come from stdlib (full prefix or known module name)
-    if any(name.startswith(prefix) for prefix in _STDLIB_PREFIXES):
-        return True
-    return any(name.startswith(prefix) for prefix in _STDLIB_MODULE_PREFIXES)
+    if fully_qualified:
+        return name.startswith(_TRUSTED_PREFIXES)
+    return "." not in name or name.startswith(
+        _TRUSTED_PREFIXES + _SHORT_NAME_MODULE_PREFIXES
+    )
+
+
+def classify_assumptions(assumptions: list[Any]) -> dict[str, list[str]]:
+    """Split ``pyrocq.assumptions`` entries into trust classes (``name : type``).
+
+    ``admitted``: an Admitted lemma or a Conjecture; ``classical_axioms``:
+    an axiom or parameter that is a standard axiom; ``untrusted``: everything
+    else (user axioms, section variables, unsafe flags such as ``guard``).
+    """
+    out: dict[str, list[str]] = {
+        "admitted": [],
+        "classical_axioms": [],
+        "untrusted": [],
+    }
+    for a in assumptions:
+        entry = f"{a.name} : {a.ty}" if a.ty else a.name
+        if a.kind == "admitted":
+            out["admitted"].append(entry)
+        elif a.kind in ("axiom", "parameter") and _is_standard_axiom(a.name):
+            out["classical_axioms"].append(entry)
+        else:
+            out["untrusted"].append(entry)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -770,129 +782,22 @@ def _is_standard_axiom(name: str) -> bool:
 
 
 def parse_and_classify_assumptions(
-    stdout: str,
-    admitted_names: set[str] | None = None,
-) -> tuple[str, dict]:
-    """Parse Print Assumptions output and classify axioms.
+    stdout: str, fully_qualified: bool = True
+) -> dict[str, list[str]]:
+    """Parse ``Print Assumptions`` output into ``name : type`` strings, split
+    into ``classical_axioms`` (standard axioms, see ``_is_standard_axiom``;
+    *fully_qualified*: the names are, see ``_PRINT_RESET_BLOCK``) and
+    ``user_axioms`` (everything else, Admitted lemmas included).
 
-    The primary output is the three categorized name lists (``admitted``,
-    ``classical_axioms``, ``user_axioms``) returned in ``details``.  Together
-    they partition the assumptions: every parsed name appears in exactly one
-    of the three lists.
-
-    Args:
-        stdout: Raw ``Print Assumptions`` output to parse.
-        admitted_names: Optional set of names that the caller knows correspond
-            to ``Admitted`` lemmas (or proofs ending in ``admit.``/``Admit.``).
-            ``Print Assumptions`` does not distinguish ``Admitted`` from
-            ``Axiom`` in its output — both appear under the ``Axioms:``
-            header — so callers with extra context (e.g., access to the
-            source file) can pass this set to surface admits separately
-            from user-declared axioms.  Names in ``admitted_names`` that are
-            *not* present in the parsed assumptions are silently ignored.
-
-    Returns:
-        ``(verdict, details)`` where ``details`` always contains the three
-        categorized lists:
-
-            * ``"admitted"`` (list[str]) — names the caller has externally
-              identified as ``Admitted``/``admit`` (passed via
-              ``admitted_names``).  **Currently always ``[]`` in the standard
-              ``rocq_assumptions`` flow** because ``Print Assumptions`` does
-              not distinguish ``Admitted`` from ``Axiom``/``Parameter``/
-              ``Conjecture``.  Future enrichment may populate this from a
-              source-file scan.  **Do not treat empty ``admitted`` as
-              evidence of an admit-free proof.**
-            * ``"classical_axioms"`` (list[str]) — axiom names matched
-              against :data:`_KNOWN_SAFE_AXIOMS`, a static whitelist of
-              classical-logic axioms (``Excluded_middle``,
-              ``FunctionalExtensionality``, ``ProofIrrelevance``, primitive
-              ints/floats/arrays/strings, …).  Match is by **exact qualified
-              name**; user-defined axioms with whitelisted names (e.g. a
-              custom ``classic`` outside ``Coq.Logic.Classical_Prop``) would
-              currently be auto-trusted.
-            * ``"user_axioms"`` (list[str]) — non-classical axiom names
-              *not* known to be admits.  Anything user-declared
-              (``Axiom``, ``Parameter``, ``Conjecture``) outside the
-              whitelist lands here, and so do ``Admitted`` lemmas (until
-              ``admitted`` is populated by a future phase).
-
-        **Trusted closed proof**: ``not user_axioms and not admitted``
-        (with ``classical_axioms`` allowed if you accept classical logic).
-
-        Notes:
-            ``verdict`` is **DEPRECATED**; prefer the structured lists above.
-            For back-compat, it is one of:
-
-                - ``"closed"``        ≡ ``not admitted and not classical_axioms
-                                          and not user_axioms``
-                - ``"standard_only"`` ≡ has ``classical_axioms`` only
-                - ``"suspicious"``    ≡ has ``admitted`` or ``user_axioms``
-
-            The ``verdict`` field is retained for back-compat; it will be
-            removed in a future major version when the legacy callers have
-            migrated.
-
-            Legacy keys also preserved on ``details`` for back-compat:
-                * ``"closed"``         -> ``{}`` (plus the new lists)
-                * ``"standard_only"``  -> ``{"standard": [...]}``
-                * ``"suspicious"``     -> ``{"standard": [...],
-                                              "suspicious": [...],
-                                              "suspicious_names": [...]}``
+    Trusted closed proof: ``not user_axioms``.
     """
-    assumptions = _parse_assumptions_raw(stdout)
-    admitted_set = set(admitted_names) if admitted_names else set()
-
-    admitted: list[str] = []
     classical_axioms: list[str] = []
     user_axioms: list[str] = []
-
-    standard: list[str] = []
-    suspicious: list[str] = []
-    suspicious_names: list[str] = []
-
-    for name, ty in assumptions:
-        is_classical = _is_standard_axiom(name)
-        # Admitted classification takes precedence over classical: a lemma
-        # the caller flagged as admitted is admitted, full stop.
-        if name in admitted_set:
-            admitted.append(name)
-        elif is_classical:
-            classical_axioms.append(name)
-        else:
-            user_axioms.append(name)
-        # Legacy classification (for back-compat keys).
-        if is_classical:
-            standard.append(f"{name} : {ty}")
-        else:
-            suspicious.append(f"{name} : {ty}")
-            suspicious_names.append(name)
-
-    new_lists = {
-        "admitted": admitted,
-        "classical_axioms": classical_axioms,
-        "user_axioms": user_axioms,
-    }
-
-    if not assumptions:
-        return "closed", {**new_lists}
-    # An admit overrides classical-only classification: the legacy verdict
-    # must be consistent with the new ``admitted`` list.
-    if admitted:
-        return "suspicious", {
-            "standard": standard,
-            "suspicious": suspicious,
-            "suspicious_names": suspicious_names,
-            **new_lists,
-        }
-    if not suspicious:
-        return "standard_only", {"standard": standard, **new_lists}
-    return "suspicious", {
-        "standard": standard,
-        "suspicious": suspicious,
-        "suspicious_names": suspicious_names,
-        **new_lists,
-    }
+    for name, ty in _parse_assumptions_raw(stdout):
+        entry = f"{name} : {ty}" if ty else name
+        standard = _is_standard_axiom(name, fully_qualified)
+        (classical_axioms if standard else user_axioms).append(entry)
+    return {"classical_axioms": classical_axioms, "user_axioms": user_axioms}
 
 
 def _parse_assumptions_raw(stdout: str) -> list[tuple[str, str]]:
@@ -1063,10 +968,8 @@ def build_direct_verification_source(proof: str, problem_name: str) -> str:
         )
 
     # Block axiom-introducing commands.  In Phase 1/2 these are harmless
-    # (Module M wrapping makes them visible to Print Assumptions), but in
-    # Phase 3 (direct compilation) a user-declared ``Axiom classic : False``
-    # would be whitelisted by _is_standard_axiom because "classic" is in
-    # _KNOWN_SAFE_AXIOMS.
+    # (Module M wrapping makes them visible to Print Assumptions); in
+    # Phase 3 (direct compilation) they are refused up front.
     #
     # Note: Variable/Hypothesis are NOT blocked — they are section-local
     # and become parameters after ``End Section``.  They don't persist as
@@ -1198,33 +1101,3 @@ def normalize_type_for_comparison(type_str: str) -> str:
     # Collapse whitespace
     result = re.sub(r"\s+", " ", result)
     return result.strip()
-
-
-# ---------------------------------------------------------------------------
-# Verification hints
-# ---------------------------------------------------------------------------
-
-
-def verification_hint(stderr: str) -> str:
-    """Generate a human-readable hint from a verification failure."""
-    if ("Unable to unify" in stderr or "Cannot apply" in stderr) and "M." in stderr:
-        return (
-            "The proof may define custom types/functions that don't unify "
-            "across the Module M. boundary. This is a known limitation. "
-            "If rocq_compile succeeded, the proof is likely correct."
-        )
-    if "Unable to unify" in stderr or "Cannot apply" in stderr:
-        return (
-            "Type mismatch: the proof's result type does not match "
-            "the expected theorem type."
-        )
-    if "not found" in stderr and "M." in stderr:
-        return (
-            "The theorem name in the proof does not match the expected name. "
-            "Ensure your proof defines a theorem with the exact name provided."
-        )
-    if "Syntax error" in stderr:
-        return "The proof has a syntax error."
-    if "Timeout" in stderr:
-        return "A tactic in the proof timed out."
-    return "The proof does not prove the original statement."
